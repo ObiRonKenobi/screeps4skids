@@ -21,7 +21,7 @@ const state: {
   panel: Panel;
   room: string;
   watched: string;
-  rooms: { owned: string[]; found: string[]; watched: string };
+  rooms: { owned: string[]; found: string[]; watched: string; meta?: Record<string, { owner: string; level: number; mineral: string }> };
   scout: string;
   tick: number | null;
   viewer: string;
@@ -165,7 +165,7 @@ function paintChrome() {
   roomName.textContent = 'ROOM ' + (state.watched || state.room);
   roomFoot.textContent = 'ROOM ' + (state.watched || state.room);
   const signature = state.panel === 'colony'
-    ? ['colony', state.selectedId, selectionKey(), state.logs.map((line) => line.text).join('|'), energyKey(), state.status.cpu, state.status.gcl, state.colonyUser, controllerKey(), dead ? 'dead' : '', state.restarting ? 'restart' : '', state.message].join('~')
+    ? ['colony', state.selectedId, selectionKey(), state.logs.map((line) => line.text).join('|'), energyKey(), state.status.cpu, state.status.gcl, state.colonyUser, controllerKey(), dead ? 'dead' : '', state.restarting ? 'restart' : '', state.message, viewingOther() ? 'viewing' : ''].join('~')
     : state.panel === 'code'
       ? ['code', state.codeVersion, state.message].join('~')
       : [state.panel, state.createStep, state.message, state.panel === 'guide' ? state.colonyUser : ''].join('~');
@@ -231,10 +231,26 @@ function renderPanel(): HTMLElement {
 function colonyPanel() {
   const root = document.createElement('div');
   if (colonyDead()) root.append(gameOver());
+  if (viewingOther()) root.append(viewingBanner());
   root.append(section('SYSTEM LOGS', logList()));
   root.append(section('COLONY STATUS', colonyStatus()));
   root.append(section('UNIT DETAILS', unitList()));
   return root;
+}
+
+function viewingBanner() {
+  const wrap = document.createElement('section');
+  wrap.className = 'panel viewing';
+  const text = document.createElement('p');
+  text.textContent = 'VIEWING ' + state.watched + '. Your colony is ' + state.room + '.';
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.textContent = 'BACK TO COLONY';
+  back.addEventListener('click', () => {
+    if (state.room) send({ type: 'watch', room: state.room });
+  });
+  wrap.append(text, back);
+  return wrap;
 }
 
 function roomList() {
@@ -249,7 +265,15 @@ function roomList() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = name === current ? 'room-chip room-chip-current' : 'room-chip';
-    button.textContent = name === state.room ? name + ' (HOME)' : name;
+    const info = state.rooms.meta ? state.rooms.meta[name] : undefined;
+    const bits: string[] = [];
+    if (info && info.mineral) bits.push(mineralName(info.mineral));
+    else if (info && info.mineral === '') bits.push('no mineral');
+    if (info && !info.owner) bits.push('unclaimed');
+    else if (info && info.owner) bits.push(info.owner);
+    if (info && info.level) bits.push('level ' + info.level);
+    const label = name === state.room ? name + ' (HOME)' : name;
+    button.textContent = bits.length ? label + ' - ' + bits.join(', ') : label;
     if (tag) button.title = tag;
     button.addEventListener('click', () => {
       if (name === current) return;
@@ -336,9 +360,14 @@ function colonyStatus() {
   return wrap;
 }
 
+function viewingOther() {
+  return Boolean(state.watched) && state.watched !== state.room;
+}
+
 function energyPool() {
   let energy = 0;
   let capacity = 0;
+  if (viewingOther()) return { energy: 0, capacity: 0 };
   Object.values(state.objects).forEach((object) => {
     if (object.type !== 'spawn' && object.type !== 'extension') return;
     const stored = object.store && object.store.energy;
@@ -398,6 +427,7 @@ const CONTROLLER_LEVELS: Record<number, number> = {
 };
 
 function controllerObject() {
+  if (viewingOther()) return undefined;
   return Object.values(state.objects).find((object) => object.type === 'controller');
 }
 
@@ -464,7 +494,7 @@ function unitList() {
     addRow(list, 'POSITION', position);
     return list;
   }
-  const owner = object.user && state.users[object.user] ? state.users[object.user].username : '';
+  const owner = object.user && state.users[object.user] ? (state.users[object.user].username || '') : '';
   if (object.type === 'creep' && isHostile(object)) {
     // An enemy tells you who it belongs to and nothing else. No name, cargo, health, or parts.
     addRow(list, 'TYPE', 'hostile creep');
@@ -472,45 +502,201 @@ function unitList() {
     if (position) addRow(list, 'POSITION', position);
     return list;
   }
-  if (object.type === 'constructionSite') {
-    addRow(list, 'NAME', 'construction site');
-    addRow(list, 'TYPE', structureLabel(object.structureType));
-    if (position) addRow(list, 'POSITION', position);
-    const total = object.progressTotal ?? 0;
-    const progress = object.progress ?? 0;
-    addRow(list, 'PROGRESS', total > 0 ? formatNumber(progress) + ' / ' + formatNumber(total) : formatNumber(progress));
-    return list;
+  switch (object.type) {
+    case 'creep':
+      creepDetail(list, object, position, owner);
+      return list;
+    case 'constructionSite':
+      addRow(list, 'NAME', 'construction site');
+      addRow(list, 'TYPE', structureLabel(object.structureType));
+      if (position) addRow(list, 'POSITION', position);
+      addProgress(list, object.progress, object.progressTotal);
+      return list;
+    case 'mineral':
+      addRow(list, 'NAME', mineralName(object.mineralType));
+      addRow(list, 'TYPE', 'mineral deposit');
+      if (position) addRow(list, 'POSITION', position);
+      if (object.mineralAmount != null) addRow(list, 'AMOUNT', formatNumber(object.mineralAmount));
+      if (object.density != null) addRow(list, 'DENSITY', String(object.density));
+      if (object.ticksToRegeneration != null) addRow(list, 'REGENERATES IN', formatNumber(object.ticksToRegeneration) + ' ticks');
+      return list;
+    case 'source':
+      addRow(list, 'TYPE', 'energy source');
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'ENERGY', formatNumber(object.energy ?? 0) + ' / ' + formatNumber(object.energyCapacity ?? 3000));
+      return list;
+    case 'energy':
+      addRow(list, 'TYPE', 'dropped energy');
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'AMOUNT', formatNumber(object.amount ?? 0));
+      return list;
+    case 'ruin':
+      addRow(list, 'TYPE', 'ruin of a ' + structureLabel(object.structure?.type));
+      if (position) addRow(list, 'POSITION', position);
+      if (object.structure && object.structure.hits != null) {
+        addRow(list, 'HITS', formatNumber(object.structure.hits) + ' / ' + formatNumber(object.structure.hitsMax ?? object.structure.hits));
+      }
+      if (object.store) addRow(list, 'ENERGY', formatNumber(object.store.energy || 0));
+      return list;
+    case 'controller':
+      addRow(list, 'TYPE', 'room controller');
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'LEVEL', String(object.level ?? 0));
+      addProgress(list, object.progress, controllerTarget(object));
+      if (object.user && owner) addRow(list, 'OWNER', owner);
+      return list;
+    case 'spawn':
+      addRow(list, 'NAME', object.name || 'spawn');
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'ENERGY', storeText(object, 'energy'));
+      if (object.spawning && object.spawning.name) {
+        addRow(list, 'SPAWNING', object.spawning.name);
+        if (object.spawning.remainingTime != null) addRow(list, 'TICKS LEFT', formatNumber(object.spawning.remainingTime));
+      } else {
+        addRow(list, 'SPAWNING', 'idle');
+      }
+      return list;
+    case 'extension':
+    case 'container':
+      addRow(list, 'TYPE', structureLabel(object.type));
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'ENERGY', storeText(object, 'energy'));
+      addHitRow(list, object);
+      return list;
+    case 'storage':
+      addRow(list, 'TYPE', 'storage');
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'ENERGY', formatNumber(object.store?.energy ?? 0));
+      addRow(list, 'FREE SPACE', formatNumber(freeCapacity(object)));
+      return list;
+    case 'link':
+      addRow(list, 'TYPE', 'link');
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'ENERGY', formatNumber(object.store?.energy ?? 0) + ' / ' + formatNumber(object.storeCapacityResource?.energy ?? 800));
+      if (object.cooldown) addRow(list, 'COOLDOWN', formatNumber(object.cooldown) + ' ticks');
+      return list;
+    case 'tower':
+      addRow(list, 'TYPE', 'tower');
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'ENERGY', formatNumber(object.store?.energy ?? 0) + ' / ' + formatNumber(object.storeCapacityResource?.energy ?? 1000));
+      addRow(list, 'CAN', towerCapability(object.store?.energy ?? 0));
+      return list;
+    case 'road':
+      addRow(list, 'NAME', 'road');
+      addRow(list, 'TYPE', 'road');
+      if (position) addRow(list, 'POSITION', position);
+      addHitRow(list, object);
+      return list;
+    case 'rampart':
+      addRow(list, 'TYPE', 'rampart');
+      if (position) addRow(list, 'POSITION', position);
+      addHitRow(list, object);
+      addRow(list, 'ENEMIES', 'blocked');
+      return list;
+    case 'constructedWall':
+      addRow(list, 'TYPE', 'wall');
+      if (position) addRow(list, 'POSITION', position);
+      addRow(list, 'HITS', formatNumber(object.hits ?? 0) + ' / ' + formatNumber(object.hitsMax ?? object.hits ?? 0));
+      return list;
+    default:
+      addRow(list, 'NAME', object.name || object.type || 'object');
+      addRow(list, 'TYPE', structureLabel(object.type));
+      if (position) addRow(list, 'POSITION', position);
+      if (owner) addRow(list, 'OWNER', owner);
+      addHitRow(list, object);
+      if (object.store) addRow(list, 'CARGO', storeText(object, 'energy'));
+      return list;
   }
-  // A mineral is not "mineral". Name the element and show how much is left.
-  if (object.type === 'mineral') {
-    addRow(list, 'NAME', mineralName(object.mineralType));
-    addRow(list, 'TYPE', 'mineral deposit');
-    if (position) addRow(list, 'POSITION', position);
-    if (object.mineralAmount != null) addRow(list, 'AMOUNT', formatNumber(object.mineralAmount));
-    if (object.density != null) addRow(list, 'DENSITY', String(object.density));
-    if (object.ticksToRegeneration != null) addRow(list, 'REGENERATES IN', formatNumber(object.ticksToRegeneration) + ' ticks');
-    return list;
-  }
-  if (object.type === 'source') {
-    addRow(list, 'TYPE', 'energy source');
-    if (position) addRow(list, 'POSITION', position);
-    addRow(list, 'ENERGY', formatNumber(object.energy ?? 0) + ' / ' + formatNumber(object.energyCapacity ?? 3000));
-    return list;
-  }
-  addRow(list, 'NAME', object.name || object.type || 'object');
-  addRow(list, 'TYPE', object.type || '----');
+}
+
+function creepDetail(list: HTMLDListElement, object: GameObject, position: string | undefined, owner: string) {
+  addRow(list, 'NAME', object.name || 'creep');
+  addRow(list, 'TYPE', 'creep');
+  addRow(list, 'ROLE', creepRole(object));
   if (position) addRow(list, 'POSITION', position);
   if (owner) addRow(list, 'OWNER', owner);
-  if (object.hits != null) addRow(list, 'HEALTH', object.hits + '/' + (object.hitsMax ?? object.hits));
-  // Only structures with a store can hold cargo. Printing CARGO 0 on a road or controller is noise.
-  if (object.store || object.energy != null || object.energyCapacity != null) addRow(list, 'CARGO', cargo(object));
-  if (object.level != null) addRow(list, 'LEVEL', String(object.level));
-  const target = controllerTarget(object);
-  if (object.type === 'controller' && target > 0) {
-    addRow(list, 'PROGRESS', formatNumber(object.progress ?? 0) + ' / ' + formatNumber(target));
+  const parts = bodySummary(object);
+  if (parts) addRow(list, 'BODY', parts);
+  const damaged = bodyDamaged(object);
+  if (damaged) addRow(list, 'DAMAGED', damaged);
+  addRow(list, 'HEALTH', formatNumber(object.hits ?? 0) + ' / ' + formatNumber(object.hitsMax ?? 0));
+  if (object.store) {
+    const total = Object.values(object.store).reduce((sum, value) => sum + (typeof value === 'number' ? value : 0), 0);
+    const free = freeCapacity(object);
+    addRow(list, 'CARGO', formatNumber(total) + ' / ' + formatNumber(total + free) + (free > 0 ? ' (' + formatNumber(free) + ' free)' : ' full'));
+    const names = Object.keys(object.store).filter((key) => key !== 'energy' && object.store?.[key]);
+    if (names.length) addRow(list, 'HOLDING', names.map((key) => key + ' x' + formatNumber(object.store?.[key] || 0)).join(', '));
   }
-  if (object.spawning && object.spawning.name) addRow(list, 'TASK', 'Spawning ' + object.spawning.name);
-  return list;
+  if (object.fatigue) addRow(list, 'FATIGUE', formatNumber(object.fatigue));
+  if (object.ticksToLive != null) addRow(list, 'LIFETIME', formatNumber(object.ticksToLive) + ' ticks');
+}
+
+// The role is the name prefix the colony script uses, so "miner721" reads as miner.
+function creepRole(object: GameObject) {
+  const name = object.name || '';
+  const match = /^([a-zA-Z_-]+?)\d+$/.exec(name);
+  if (match) return match[1];
+  return 'unknown';
+}
+
+function bodySummary(object: GameObject) {
+  if (!object.body || !object.body.length) return '';
+  const counts: Record<string, number> = {};
+  object.body.forEach((part) => {
+    const type = part.type || 'unknown';
+    counts[type] = (counts[type] || 0) + 1;
+  });
+  return Object.keys(counts).map((type) => counts[type] + ' ' + type.toUpperCase()).join(', ');
+}
+
+function bodyDamaged(object: GameObject) {
+  if (!object.body) return '';
+  const hurt = object.body.filter((part) => part.hits != null && part.hits < 100);
+  if (!hurt.length) return '';
+  const counts: Record<string, number> = {};
+  hurt.forEach((part) => {
+    const type = part.type || 'unknown';
+    counts[type] = (counts[type] || 0) + 1;
+  });
+  return Object.keys(counts).map((type) => counts[type] + ' ' + type.toUpperCase()).join(', ');
+}
+
+function storeText(object: GameObject, resource: string) {
+  const stored = object.store?.[resource];
+  const amount = typeof stored === 'number' ? stored : (object.energy ?? 0);
+  const cap = object.storeCapacityResource?.[resource] ?? object.storeCapacity ?? object.energyCapacity;
+  if (cap == null) return formatNumber(amount);
+  return formatNumber(amount) + ' / ' + formatNumber(cap);
+}
+
+function freeCapacity(object: GameObject) {
+  const cap = object.storeCapacity ?? object.storeCapacityResource?.energy ?? 0;
+  const used = object.store ? Object.values(object.store).reduce((sum, value) => sum + (typeof value === 'number' ? value : 0), 0) : 0;
+  return Math.max(0, cap - used);
+}
+
+function addHitRow(list: HTMLDListElement, object: GameObject) {
+  if (object.hits == null) return;
+  const max = object.hitsMax ?? object.hits;
+  const pct = max > 0 ? Math.round((object.hits / max) * 100) : 0;
+  addRow(list, 'HITS', formatNumber(object.hits) + ' / ' + formatNumber(max) + ' (' + pct + '%)');
+}
+
+function addProgress(list: HTMLDListElement, progress?: number, total?: number) {
+  const have = progress ?? 0;
+  const goal = total ?? 0;
+  if (goal > 0) {
+    const pct = Math.round((have / goal) * 100);
+    addRow(list, 'PROGRESS', formatNumber(have) + ' / ' + formatNumber(goal) + ' (' + pct + '%)');
+  } else {
+    addRow(list, 'PROGRESS', formatNumber(have));
+  }
+}
+
+function towerCapability(energy: number) {
+  if (energy <= 0) return 'nothing, it is empty';
+  const shots = Math.floor(energy / 10);
+  return 'attack, heal, or repair, ' + formatNumber(shots) + ' actions';
 }
 
 function objectsOnTile(x: number, y: number) {
@@ -524,10 +710,21 @@ function selectionKey() {
   const object = state.selectedId ? state.objects[state.selectedId] : undefined;
   if (object) {
     const position = positionText(object.x, object.y);
-    if (object.type === 'constructionSite') {
-      return [position, object.structureType || '', object.progress ?? 0, object.progressTotal ?? 0].join(':');
-    }
-    return position;
+    // Include the values the panel shows, or a selected creep's cargo and a spawn's timer
+    // stay stale until you click something else.
+    return [
+      position,
+      object.structureType || '',
+      object.progress ?? 0,
+      object.progressTotal ?? 0,
+      object.store ? Object.keys(object.store).sort().map((key) => key + ':' + object.store?.[key]).join('|') : '',
+      object.storeCapacity ?? '',
+      object.hits ?? '',
+      object.ticksToLive ?? '',
+      object.fatigue ?? '',
+      object.spawning ? object.spawning.name + ':' + (object.spawning.remainingTime ?? '') : '',
+      object.level ?? ''
+    ].join(':');
   }
   return positionText(state.selectedTile?.x, state.selectedTile?.y);
 }
@@ -683,7 +880,8 @@ function guide() {
     'A colony starts with a spawn, energy sources, and a room controller. A creep is a body of parts: WORK mines, CARRY holds energy, MOVE walks.',
     'Your first script finds a source, mines it, and carries the energy back to the spawn. Feeding the controller raises the room level and unlocks more buildings.',
     'Log in and the ROOMS section lists your own rooms plus any room one of your creeps has stood in. Write that room into Memory.rooms and it becomes watchable. A scout walks room exits and records what it finds.',
-    'Every account sees only its own rooms. A visitor always sees the host colony, and nobody can open a room they have not claimed or scouted.'
+    'Every account sees only its own rooms. A visitor always sees the host colony, and nobody can open a room they have not claimed or scouted.',
+    'Viewing another room is watch-only. Your energy pool and controller meter read blank while you are looking elsewhere, so their numbers are never mistaken for yours.'
   ];
   paragraphs.forEach((text) => {
     const p = document.createElement('p');
@@ -706,53 +904,116 @@ function guide() {
 };`;
   root.append(pre);
   root.append(guideList('PARTS', [
-    ['WORK  100', 'harvest, build, repair, upgradeController, dismantle'],
-    ['CARRY  50', 'Holds 50 resources. withdraw, transfer, pickup, drop'],
-    ['MOVE  50', 'moveTo. One MOVE carries one other part at full speed on open ground'],
-    ['ATTACK  80', 'attack, in melee range'],
-    ['RANGED_ATTACK  150', 'rangedAttack, rangedMassAttack'],
-    ['HEAL  250', 'heal, rangedHeal'],
-    ['CLAIM  600', 'claimController, reserveController, attackController'],
-    ['TOUGH  10', 'Absorbs damage. No action of its own']
+    ['WORK  100', 'Harvests, builds, repairs, upgrades, dismantles. Each WORK spends 1 energy per action and deals 1 damage in melee per part.'],
+    ['CARRY  50', 'Holds up to 50 of any resource. Two CARRY parts means 100 energy. Needed for withdraw, transfer, and pickup.'],
+    ['MOVE  50', 'One MOVE part moves one other part at full speed on open ground. Two MOVE parts move two parts, and so on.'],
+    ['ATTACK  80', 'Melee combat. Deals 30 damage per part against adjacent creeps and structures.'],
+    ['RANGED_ATTACK  150', 'Shoots creeps and structures within 3 tiles. 10 damage per part at range, more if it uses the same-tile blast.'],
+    ['HEAL  250', 'Repairs a nearby creep. 12 hit points per part per action, doubled when healing itself.'],
+    ['CLAIM  600', 'Takes ownership of a controller, reserves a neutral one, or attacks an enemy controller. Also adds 1 hit point per part.'],
+    ['TOUGH  10', 'Cheap damage sponge. Takes hits first so the expensive parts behind it survive. No action of its own.'],
+    ['body cost', 'A body is limited by the energy the spawn pool can hold. More parts means more energy to birth it.'],
+    ['body size limit', 'At your controller level the pool is too small for the largest bodies. Bigger bodies come with more extensions.']
+  ]));
+  root.append(guideList('CREEP LIMITS', [
+    ['energy per body', 'A creep cannot cost more than the spawn and extension pool can store at once.'],
+    ['spawn time', 'Spawn time grows with the number of parts. A large creep blocks the spawn while it is built.'],
+    ['lifetime', 'Every creep has a limited life shown as LIFETIME in UNIT DETAILS. Plan a replacement before it dies.'],
+    ['one spawn per tick', 'Each spawn can only start one creep at a time.'],
+    ['roles', 'The name prefix is the role your script assigns: miner, hauler, builder, upgrader, claim, scout.']
   ]));
   root.append(guideList('ACTIONS', [
-    ['moveTo(target)', 'Walk to a position, creep, or structure. Any creep.'],
-    ['harvest(target)', 'WORK. Mine an energy source or a mineral.'],
+    ['moveTo(target, opts)', 'Walk toward a position, creep, or structure. Any creep. Options include range, reusePath, and ignoreCreeps.'],
+    ['harvest(target)', 'WORK. Mine an energy source, or a mineral if an extractor stands on it. Standing on a container drops the yield into it.'],
     ['build(site)', 'WORK. Spend carried energy on a construction site.'],
     ['repair(structure)', 'WORK. Spend energy to restore hits.'],
     ['upgradeController(controller)', 'WORK. Spend energy to raise the room level.'],
-    ['dismantle(structure)', 'WORK. Tear a structure down.'],
+    ['dismantle(structure)', 'WORK. Tear an enemy structure down and recover half its energy.'],
     ['transfer(target, resource)', 'CARRY. Put carried resources into a structure or creep.'],
     ['withdraw(target, resource)', 'CARRY. Take resources out of a structure.'],
     ['pickup(resource)', 'CARRY. Pick up a dropped pile.'],
-    ['drop(resource)', 'CARRY. Drop what this creep is holding.'],
+    ['drop(resource)', 'CARRY. Drop what this creep is holding onto the floor.'],
     ['attack(target)', 'ATTACK. Strike an adjacent creep or structure.'],
     ['rangedAttack(target)', 'RANGED_ATTACK. Shoot up to 3 tiles away.'],
-    ['rangedMassAttack()', 'RANGED_ATTACK. Hit every enemy in range.'],
+    ['rangedMassAttack()', 'RANGED_ATTACK. Hit every enemy in range at once.'],
     ['heal(target)', 'HEAL. Heal an adjacent creep.'],
     ['rangedHeal(target)', 'HEAL. Heal a creep up to 3 tiles away.'],
-    ['claimController(controller)', 'CLAIM. Take an unowned controller.'],
-    ['reserveController(controller)', 'CLAIM. Reserve a neutral controller.'],
-    ['attackController(controller)', 'CLAIM. Reduce a hostile controller.'],
-    ['suicide()', 'Remove this creep immediately. Any creep.']
+    ['claimController(controller)', 'CLAIM. Take an unowned controller. Spends the creep.'],
+    ['reserveController(controller)', 'CLAIM. Reserve a neutral controller without owning the room.'],
+    ['attackController(controller)', 'CLAIM. Reduce a hostile controller so it can be taken.'],
+    ['suicide()', 'Remove this creep immediately. Any creep.'],
+    ['signController(controller)', 'Write text on a controller. One part, one tick, no energy.']
   ]));
   root.append(guideList('BUILDINGS', [
-    ['spawn', 'Level 1. Births creeps and holds 300 energy.'],
-    ['extension', 'Level 2. Adds 50 energy to the spawn pool. Cost 3,000.'],
-    ['road', 'Any level. Halves walking fatigue. Cost 300 on open ground.'],
-    ['container', 'Any level. Holds 2,000. Creeps can walk on it. It decays. Cost 5,000.'],
-    ['wall', 'Level 2. Blocks movement. Costs 1 to place and a huge amount to fill.'],
-    ['rampart', 'Level 2. Your creeps walk through. Enemies do not.'],
-    ['tower', 'Level 3. Repairs, attacks, or heals anywhere in the room. Holds 1,000. Cost 5,000.'],
-    ['storage', 'Level 4. Holds 1,000,000. Does not decay. Cost 30,000.'],
-    ['link', 'Level 5. Sends energy to another link in the room. Cost 5,000.'],
-    ['extractor', 'Level 6. Built on the mineral so creeps can mine it. Cost 5,000.'],
-    ['lab', 'Level 6. Mixes minerals into boosts. Cost 50,000.'],
-    ['terminal', 'Level 6. Sends resources to other rooms. Cost 100,000.'],
+    ['spawn', 'Level 1. Births creeps. Holds 300 energy. Regenerates slowly while the pool is under 300.'],
+    ['extension', 'Level 2, up to 40 by level 6. Adds 50 energy to the pool. 100 each at level 7, 200 at level 8. Cost 3,000.'],
+    ['road', 'Any level. Halves walking fatigue. Decays, so the builder repairs it. Cost 300 on open ground, 1,500 on swamp.'],
+    ['container', 'Any level, 5 max. Holds 2,000. Creeps walk on it. Decays. Miners drop straight into it. Cost 5,000.'],
+    ['wall', 'Level 2. Blocks everything, your creeps included. Cheap to place, expensive to fill with hits.'],
+    ['rampart', 'Level 2. Blocks enemies. Your creeps walk through. Put one on the spawn and storage.'],
+    ['tower', 'Level 3, up to 6 by level 8. Holds 1,000. Shoots, heals, or repairs anywhere in the room at 10 energy per action.'],
+    ['storage', 'Level 4. Holds 1,000,000 of anything. Does not decay. The colony battery. Cost 30,000.'],
+    ['link', 'Level 5, 2 to start. Holds 800. Sends energy to another link in the room, losing 3 percent. Cost 5,000.'],
+    ['extractor', 'Level 6. Built on the mineral so a creep can harvest it. Cost 5,000.'],
+    ['lab', 'Level 6, 3 at first. Mixes minerals into boosts. Needs two supply labs and one reaction lab. Cost 50,000.'],
+    ['terminal', 'Level 6. Sends resources to other rooms and trades on the market. Cost 100,000.'],
     ['factory', 'Level 7. Turns resources into commodities. Cost 100,000.'],
-    ['observer', 'Level 8. Looks into a distant room. Cost 8,000.'],
-    ['power spawn', 'Level 8. Processes power. Cost 100,000.'],
+    ['observer', 'Level 8. Looks into any room within 10 rooms. The best way to watch without a creep there. Cost 8,000.'],
+    ['power spawn', 'Level 8. Processes power into GCL. Cost 100,000.'],
     ['nuker', 'Level 8. Launches a nuke at another room. Cost 100,000.']
+  ]));
+  root.append(guideList('STRUCTURE LIMITS BY LEVEL', [
+    ['level 1', '1 spawn, 5 containers, roads.'],
+    ['level 2', '5 extensions, walls, ramparts.'],
+    ['level 3', '10 extensions, 1 tower.'],
+    ['level 4', '20 extensions, storage.'],
+    ['level 5', '30 extensions, 2 towers, 2 links.'],
+    ['level 6', '40 extensions, 3 links, extractor, 3 labs, terminal.'],
+    ['level 7', '50 extensions at 100 energy, 2 spawns, 3 towers, 4 links.'],
+    ['level 8', '60 extensions at 200 energy, 3 spawns, 6 towers, 6 links, observer, nuker, power spawn.']
+  ]));
+  root.append(guideList('MATERIALS', [
+    ['energy', 'The only thing that matters early. Mines from sources, fills the pool, upgrades the controller, builds and repairs.'],
+    ['oxide (O2)', 'Made from oxygen. Used in some boosts and commodities.'],
+    ['hydrogen (H)', 'Combines with oxygen into hydroxide, the base of every boost.'],
+    ['hydroxide (OH)', 'Made in a lab from H and O. The first step of every boost chain.'],
+    ['utrium (U)', 'Base mineral that combines with OH into boosts.'],
+    ['lemergium (L)', 'Base mineral that combines with OH into boosts.'],
+    ['keanium (K)', 'Base mineral that combines with OH into boosts.'],
+    ['zynthium (Z)', 'Base mineral that combines with OH into boosts.'],
+    ['catalyst (X)', 'Needed for the strongest tier of boosts, and only after the others.'],
+    ['ghodium (G)', 'Used in nukes and in controller safe modes.'],
+    ['power', 'Processed by a power spawn for GCL. Comes from power banks.'],
+    ['pixels', 'Generated automatically, tradeable for credits at level 6.'],
+    ['which to claim', 'Hydrogen first, because oxygen only reacts with hydrogen. A second oxygen room is worth nothing.']
+  ]));
+  root.append(guideList('ROOM MECHANICS', [
+    ['controller', 'The room level. Feeding it raises the level and unlocks more buildings. It decays if ignored.'],
+    ['sources', 'Each room has one or two. They refill every 300 ticks and hold 3,000 energy.'],
+    ['mineral', 'One deposit per room, mined with an extractor. Every room has a different element.'],
+    ['exits', 'Open tiles on the edge of the room. Creeps walk through them to reach the next room.'],
+    ['vision', 'You only see rooms your creeps or structures stand in, plus rooms you own.'],
+    ['safe mode', 'A controller can be made invulnerable for a while. Usable once per level, costs ghodium.'],
+    ['invader core', 'A hostile stronghold that appears in unexploited rooms and spawns attackers.'],
+    ['reservation', 'A CLAIM creep can reserve a neutral room so others cannot claim it, at a fraction of the cost.']
+  ]));
+  root.append(guideList('CLAIMING A ROOM', [
+    ['1. build the creep', 'A CLAIM part costs 600 energy and a MOVE costs 50. One creep, 650 total.'],
+    ['2. walk it there', 'The target room must exist and its controller must be unowned.'],
+    ['3. claim it', 'Stand next to the controller and call claimController(controller).'],
+    ['the limit', 'You may own one room per Global Control Level. Your GCL is shown under COLONY STATUS.'],
+    ['reserve instead', 'reserveController marks a neutral room without owning it. Cheaper, and it keeps others out.'],
+    ['claiming costs', 'Claiming uses up that creep. It cannot claim a second room.'],
+    ['worth claiming?', 'Pick a mineral you lack. Oxygen only reacts with hydrogen, so a second oxygen room is wasted.']
+  ]));
+  root.append(guideList('READING THE MAP', [
+    ['green creep', 'Yours. Click it for its role, body, cargo, and lifetime.'],
+    ['red creep', 'Someone else. Click it to see only who owns it.'],
+    ['yellow road', 'Half walking fatigue.'],
+    ['blue drop', 'Dropped energy. Pick it up before it decays.'],
+    ['grey pile', 'A ruin of a destroyed building. It may hold energy.'],
+    ['purple core', 'An invader stronghold. It spawns hostile creeps.'],
+    ['brackets', 'The corners around a tile mark what you have selected.']
   ]));
   return root;
 }
@@ -807,10 +1068,33 @@ function formatNumber(value: number) {
 }
 
 let socket: WebSocket | null = null;
+const SESSION_KEY = 'screeps.session';
+
+function storedSession() {
+  try {
+    const value = localStorage.getItem(SESSION_KEY);
+    return value && value.length >= 16 ? value : '';
+  } catch (error) {
+    return '';
+  }
+}
+
+function saveSession(id: string) {
+  try {
+    if (id) localStorage.setItem(SESSION_KEY, id);
+    else localStorage.removeItem(SESSION_KEY);
+  } catch (error) {
+    // Private browsing can refuse storage. The page still works, it just forgets on refresh.
+  }
+}
 
 function connect() {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   socket = new WebSocket(protocol + '//' + location.host + '/ws');
+  socket.addEventListener('open', () => {
+    const saved = storedSession();
+    if (saved) send({ type: 'resume', session: saved });
+  });
   socket.addEventListener('message', (event) => {
     const message = JSON.parse(String(event.data));
     apply(message);
@@ -830,9 +1114,10 @@ function apply(message: {
   type?: string;
   room?: string;
   watched?: string;
-  rooms?: { owned: string[]; found: string[]; watched: string };
+  rooms?: { owned: string[]; found: string[]; watched: string; meta?: Record<string, { owner: string; level: number; mineral: string }> };
   owned?: string[];
   found?: string[];
+  meta?: Record<string, { owner: string; level: number; mineral: string }>;
   scout?: string;
   source?: string;
   terrain?: string | null;
@@ -847,6 +1132,7 @@ function apply(message: {
   error?: string;
   username?: string;
   userId?: string;
+  session?: string;
   step?: string;
   energy?: number;
   capacity?: number;
@@ -900,7 +1186,8 @@ function apply(message: {
     const owned = message.owned || (message.rooms && message.rooms.owned) || [];
     const found = message.found || (message.rooms && message.rooms.found) || [];
     const watched = message.watched || (message.rooms && message.rooms.watched) || '';
-    state.rooms = { owned, found, watched };
+    const meta = message.meta || (message.rooms && message.rooms.meta) || {};
+    state.rooms = { owned, found, watched, meta };
     if (watched) state.watched = watched;
   }
   if (message.type === 'scout') {
@@ -918,15 +1205,23 @@ function apply(message: {
     if (message.ok && message.username) {
       state.viewer = message.username;
       state.viewerId = message.userId || '';
+      if (message.session) saveSession(message.session);
       state.message = '';
       state.panel = 'colony';
     } else {
       state.message = message.error || 'Login failed.';
     }
   }
+  if (message.type === 'resume') {
+    if (!message.ok) {
+      saveSession('');
+      state.logs.push({ tick: state.tick, text: 'Saved login expired. Log in again.' });
+    }
+  }
   if (message.type === 'logout') {
     state.viewer = 'VISITOR';
     state.viewerId = '';
+    saveSession('');
     state.watched = '';
     state.rooms = { owned: [], found: [], watched: '' };
     state.code = '';

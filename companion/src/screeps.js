@@ -36,14 +36,18 @@ const SCOUT_MAIN = `module.exports.loop = function () {
     var names = Object.keys(Game.creeps);
     for (var i = 0; i < names.length; i++) {
         var creep = Game.creeps[names[i]];
-        if (creep.room.controller && creep.room.controller.owner && creep.room.controller.owner.username !== creep.owner.username) {
-            Memory.rooms[creep.room.name] = {
-                seen: Game.time,
-                owner: creep.room.controller.owner.username,
-                x: creep.room.controller.pos.x,
-                y: creep.room.controller.pos.y
-            };
-        }
+        // Record every room a creep stands in, owned or empty. An empty room with a useful
+        // mineral is exactly the one worth claiming, so it has to appear in the survey.
+        var controller = creep.room.controller;
+        var minerals = creep.room.find(FIND_MINERALS);
+        var mineral = minerals.length ? minerals[0].mineralType : null;
+        var ownerName = controller && controller.owner ? controller.owner.username : '';
+        Memory.rooms[creep.room.name] = {
+            seen: Game.time,
+            owner: ownerName,
+            level: controller ? controller.level : 0,
+            mineral: mineral
+        };
         var exits = creep.room.find(FIND_EXIT);
         if (!exits.length) continue;
         var next = null;

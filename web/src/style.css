@@ -219,6 +219,17 @@ dd { margin: 0; color: var(--hot); }
   line-height: 1.45;
 }
 
+.viewing {
+  border-color: var(--warn);
+}
+
+.viewing p {
+  margin: 0 0 8px;
+  color: var(--warn);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+
 .game-over button:disabled {
   cursor: default;
   color: var(--dim);

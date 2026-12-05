@@ -32,6 +32,7 @@ class PlayerView {
     this.gcl = gclLevel(options.gcl);
     this.room = null;
     this.watched = null;
+    this.homeObjects = {};
     this.ranksCache = null;
     this.terrain = null;
     this.objects = {};
@@ -67,7 +68,9 @@ class PlayerView {
   status() {
     let energy = 0;
     let capacity = 0;
-    Object.values(this.objects).forEach((object) => {
+    // Always report the home colony, never whichever room happens to be on screen.
+    // Otherwise scouting a rich room would show its energy as yours.
+    Object.values(this.homeObjects).forEach((object) => {
       if (!object || object.type === 'source' || object.type === 'mineral') return;
       const stored = object.store && object.store.energy;
       if (typeof stored === 'number') energy += stored;
@@ -76,7 +79,7 @@ class PlayerView {
       if (typeof cap === 'number') capacity += cap;
       else if (typeof object.energyCapacity === 'number' && object.type !== 'source') capacity += object.energyCapacity;
     });
-    return { energy, capacity, cpu: this.cpu, gcl: this.gcl };
+    return { energy, capacity, cpu: this.cpu, gcl: this.gcl, home: !this.watched || this.watched === this.room };
   }
 
   applyUsers(users) {
@@ -88,6 +91,7 @@ class PlayerView {
 
   applyObjects(patch, announce) {
     if (!patch) return;
+    const atHome = !this.watched || this.watched === this.room;
     Object.entries(patch).forEach(([id, value]) => {
       if (value == null) {
         const previous = this.objects[id];
@@ -95,13 +99,16 @@ class PlayerView {
           this.pushLog((previous.name || 'creep') + ' is gone');
         }
         delete this.objects[id];
+        delete this.homeObjects[id];
         return;
       }
       const previous = this.objects[id];
       const next = pick(Object.assign({}, previous, value));
       this.objects[id] = next;
+      if (atHome) this.homeObjects[id] = next;
       if (!announce) return;
-      if (!previous && next.type === 'creep') this.pushLog((next.name || 'creep') + ' is here');
+      // A scout or claimer crosses rooms constantly, and each crossing looks like arrive and leave.
+      if (!previous && next.type === 'creep' && !/^(claim|scout)/.test(next.name || '')) this.pushLog((next.name || 'creep') + ' is here');
       if (next.type === 'spawn' && next.spawning && next.spawning.name && (!previous || !previous.spawning || previous.spawning.name !== next.spawning.name)) {
         this.pushLog('Spawning ' + next.spawning.name);
       }
@@ -136,6 +143,32 @@ class PlayerView {
     this.logs.push({ tick: this.tick, text: 'This is ' + this.username + "'s colony." });
     this.emit(this.snapshot());
     await this.publishRooms();
+    this.watchErrors();
+  }
+
+  // A script that throws every tick looks exactly like a frozen colony. Surface its own
+  // recorded error instead of leaving the player to guess.
+  watchErrors() {
+    const check = async () => {
+      if (this.stopped) return;
+      try {
+        const memory = await this.api.memory();
+        const error = memory && (memory.lastError || memory.siteError);
+        const text = error ? String(error).split('\n')[0].slice(0, 160) : '';
+        if (text && text !== this.lastError) {
+          this.lastError = text;
+          this.pushLog('script error: ' + text);
+        } else if (!text) {
+          this.lastError = '';
+        }
+      } catch (error) {
+        // Memory may be briefly unavailable. Try again next round.
+      }
+      this.errorTimer = setTimeout(check, 30000);
+      if (this.errorTimer.unref) this.errorTimer.unref();
+    };
+    this.errorTimer = setTimeout(check, 8000);
+    if (this.errorTimer.unref) this.errorTimer.unref();
   }
 
   watch() {
@@ -149,6 +182,7 @@ class PlayerView {
 
   stop() {
     this.stopped = true;
+    if (this.errorTimer) clearTimeout(this.errorTimer);
     if (this.feed) this.feed.close();
   }
 
@@ -156,22 +190,31 @@ class PlayerView {
   async roomList() {
     const owned = [];
     if (this.room) owned.push(this.room);
-    let found = [];
+    const found = [];
+    const meta = {};
     try {
       const memory = await this.api.memory();
       const rooms = (memory && memory.rooms) || {};
       Object.keys(rooms).forEach((name) => {
         const row = rooms[name] || {};
         if (!/^[WE]\d+[NS]\d+$/.test(name)) return;
-        if (name === this.room) return;
-        if (row.owner && String(row.owner) === String(this.userId)) return;
-        found.push(name);
+        const ownRoom = name === this.room || (row.owner && String(row.owner) === String(this.userId));
+        if (ownRoom) {
+          if (name !== this.room) owned.push(name);
+        } else {
+          found.push(name);
+        }
+        meta[name] = {
+          owner: row.owner ? String(row.owner) : '',
+          level: Number(row.level) || 0,
+          mineral: row.mineral ? String(row.mineral) : ''
+        };
       });
     } catch (error) {
-      found = [];
+      // No Memory yet. An empty list is correct for a fresh account.
     }
     found.sort();
-    return { owned, found, watched: this.watched || this.room };
+    return { owned, found, watched: this.watched || this.room, meta };
   }
 
   async allowedRooms() {
@@ -216,7 +259,9 @@ class PlayerView {
   }
 
   isDead() {
-    return colonyDead(this.objects, this.ready);
+    // Judge death from the home room only. this.objects may hold a foreign room the player is
+    // scouting, and restarting on that basis would wipe their whole colony.
+    return colonyDead(this.homeObjects, this.ready);
   }
 
   async restart() {
@@ -229,6 +274,7 @@ class PlayerView {
     this.authed = false;
     this.objectsReady = false;
     this.objects = {};
+    this.homeObjects = {};
     this.logs = [];
     this.ready = false;
     await this.writeStarter();

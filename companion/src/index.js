@@ -27,7 +27,32 @@ const world = new World({
 
 const clients = new Set();
 const attempts = new Map();
+const sessions = new Map();
+const SESSION_DAYS = 7;
 const WORLD_FULL = 'The world is full. Every room is claimed. Ask the host to free a room.';
+
+// A session keeps a logged-in player across a page refresh without ever storing a password.
+// The Screeps token rotates on each request, so we rewrite it as it changes.
+function newSession(player) {
+  const id = crypto.randomBytes(24).toString('hex');
+  sessions.set(id, {
+    username: player.username,
+    userId: player.userId,
+    token: player.api.token,
+    updated: Date.now()
+  });
+  return id;
+}
+
+function sessionAlive(row) {
+  return Boolean(row) && Date.now() - row.updated < SESSION_DAYS * 24 * 60 * 60 * 1000;
+}
+
+function dropSessionsFor(username) {
+  for (const [id, row] of sessions) {
+    if (row.username === username) sessions.delete(id);
+  }
+}
 
 function codesMatch(input) {
   const left = crypto.createHash('sha256').update(String(input), 'utf8').digest();
@@ -141,6 +166,7 @@ async function handleLogin(socket, message, ip) {
     await api.signin(username, password);
     const me = await api.me();
     stopPlayer(socket);
+    dropSessionsFor(me.username || username);
     const player = new PlayerView({
       api,
       userId: me._id,
@@ -152,11 +178,14 @@ async function handleLogin(socket, message, ip) {
     });
     socket.player = player;
     socket.session = { username: player.username, userId: player.userId };
+    const sessionId = newSession(player);
+    socket.session.id = sessionId;
     player.onEvent((update) => send(socket, update));
-    send(socket, { type: 'auth', ok: true, username: socket.session.username, userId: socket.session.userId });
+    send(socket, { type: 'auth', ok: true, username: socket.session.username, userId: socket.session.userId, session: sessionId });
     send(socket, { type: 'scout', source: SCOUT_MAIN });
     await player.prepare();
     player.watch();
+    keepSessionFresh(sessionId, player);
   } catch (error) {
     console.error('login:', error.message);
     if (/world full/.test(error.message)) {
@@ -211,6 +240,62 @@ async function handleCode(socket, message) {
   }
 }
 
+async function handleResume(socket, message) {
+  const id = typeof message.session === 'string' ? message.session : '';
+  const row = sessions.get(id);
+  if (!sessionAlive(row)) {
+    sessions.delete(id);
+    send(socket, { type: 'resume', ok: false });
+    return;
+  }
+  const api = new ScreepsApi(screepsUrl);
+  api.token = row.token;
+  try {
+    const me = await api.me();
+    stopPlayer(socket);
+    const player = new PlayerView({
+      api,
+      userId: me._id,
+      username: me.username || row.username,
+      gcl: me.gcl,
+      ownerRoom: world.room || process.env.ROOM || 'W5N5',
+      cliHost: new URL(screepsUrl).hostname,
+      seedStarter: process.env.SEED_STARTER !== '0'
+    });
+    socket.player = player;
+    socket.session = { username: player.username, userId: player.userId, id };
+    player.onEvent((update) => send(socket, update));
+    send(socket, { type: 'auth', ok: true, username: socket.session.username, userId: socket.session.userId, session: id });
+    send(socket, { type: 'scout', source: SCOUT_MAIN });
+    await player.prepare();
+    player.watch();
+    keepSessionFresh(id, player);
+  } catch (error) {
+    console.error('resume:', error.message);
+    sessions.delete(id);
+    stopPlayer(socket);
+    socket.session = null;
+    send(socket, { type: 'resume', ok: false });
+  }
+}
+
+// Track the rotating token so a later refresh resumes with a valid one.
+function keepSessionFresh(id, player) {
+  const timer = setInterval(() => {
+    const row = sessions.get(id);
+    if (!row || !player.api.token || socketGone(player)) return;
+    if (row.token !== player.api.token) {
+      row.token = player.api.token;
+      row.updated = Date.now();
+    }
+  }, 15000);
+  if (timer.unref) timer.unref();
+}
+
+function socketGone(player) {
+  return player.stopped;
+}
+
 async function handleWatch(socket, message) {
   if (!socket.player) {
     send(socket, { type: 'watch', ok: false, error: 'Log in to look at other rooms.' });
@@ -259,12 +344,14 @@ sockets.on('connection', (socket, request) => {
     if (message.type === 'login') handleLogin(socket, message, ip);
     if (message.type === 'register') handleRegister(socket, message, ip);
     if (message.type === 'logout') {
+      if (socket.session && socket.session.id) sessions.delete(socket.session.id);
       stopPlayer(socket);
       showOwnerColony(socket);
     }
     if (message.type === 'code') handleCode(socket, message);
     if (message.type === 'restart') handleRestart(socket);
     if (message.type === 'watch') handleWatch(socket, message);
+    if (message.type === 'resume') handleResume(socket, message);
   });
   socket.on('close', () => {
     stopPlayer(socket);

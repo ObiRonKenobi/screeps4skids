@@ -6,21 +6,29 @@ export interface GameObject {
   name?: string;
   hits?: number;
   hitsMax?: number;
-  store?: { energy?: number };
-  storeCapacityResource?: { energy?: number };
+  store?: Record<string, number>;
+  storeCapacity?: number;
+  storeCapacityResource?: Record<string, number>;
   energy?: number;
   energyCapacity?: number;
-  spawning?: { name?: string } | null;
+  spawning?: { name?: string; spawnTime?: number; remainingTime?: number } | null;
   user?: string;
   level?: number;
   progress?: number;
   progressTotal?: number;
-  body?: unknown[];
+  body?: Array<{ type?: string; hits?: number }>;
   structureType?: string;
   mineralType?: string;
   mineralAmount?: number;
   density?: number;
   ticksToRegeneration?: number;
+  ticksToLive?: number;
+  fatigue?: number;
+  amount?: number;
+  resourceType?: string;
+  decayTime?: number;
+  cooldown?: number;
+  structure?: { type?: string; hits?: number; hitsMax?: number };
 }
 
 export interface RenderState {
@@ -400,6 +408,46 @@ const SPRITES: Record<string, string[]> = {
     'b......b',
     'bbbbbbbb'
   ],
+  energy: [
+    '...yy...',
+    '..ywyy..',
+    '.ywwyyy.',
+    'yywyyyyy',
+    'yyyywyyy',
+    '.yyywyy.',
+    '..yyyy..',
+    '........'
+  ],
+  ruin: [
+    '..k..k..',
+    '.kskksk.',
+    'ks.ss.sk',
+    'k.ss.ssk',
+    'kss.sssk',
+    'kssksssk',
+    'kkkkkkkk',
+    '........'
+  ],
+  invaderCore: [
+    '.p....p.',
+    'ppp..ppp',
+    '.pppppp.',
+    'ppkppkpp',
+    'pppppppp',
+    '.pppppp.',
+    'pp.pp.pp',
+    'p..pp..p'
+  ],
+  keeperLair: [
+    '..kkkk..',
+    '.krrrrk.',
+    'krwrrwrk',
+    'krrrrrrk',
+    'krrwwrrk',
+    'krwrrwrk',
+    '.krrrrk.',
+    '..kkkk..'
+  ],
   wall: [
     'kkkkkkkk',
     'kssksskk',
@@ -416,6 +464,7 @@ function rank(type?: string) {
   if (type === 'creep') return 6;
   if (type === 'rampart') return 5;
   if (type === 'spawn' || type === 'powerSpawn') return 4;
+  if (type === 'energy' || type === 'ruin') return 3;
   if (type === 'source' || type === 'mineral') return 2;
   return 3;
 }
