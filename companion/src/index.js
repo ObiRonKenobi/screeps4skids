@@ -1,9 +1,10 @@
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { ScreepsApi } = require('./screeps');
+const { ScreepsApi, SCOUT_MAIN } = require('./screeps');
 const { World } = require('./world');
 const { PlayerView } = require('./player');
+const { generateMissingRooms } = require('./cli');
 
 const port = Number(process.env.PORT || 21080);
 const sharedCode = process.env.SHARED_CODE || '';
@@ -26,6 +27,7 @@ const world = new World({
 
 const clients = new Set();
 const attempts = new Map();
+const WORLD_FULL = 'The world is full. Every room is claimed. Ask the host to free a room.';
 
 function codesMatch(input) {
   const left = crypto.createHash('sha256').update(String(input), 'utf8').digest();
@@ -152,10 +154,17 @@ async function handleLogin(socket, message, ip) {
     socket.session = { username: player.username, userId: player.userId };
     player.onEvent((update) => send(socket, update));
     send(socket, { type: 'auth', ok: true, username: socket.session.username });
+    send(socket, { type: 'scout', source: SCOUT_MAIN });
     await player.prepare();
     player.watch();
   } catch (error) {
     console.error('login:', error.message);
+    if (/world full/.test(error.message)) {
+      stopPlayer(socket);
+      socket.session = null;
+      send(socket, { type: 'auth', ok: false, error: WORLD_FULL });
+      return;
+    }
     const opened = Boolean(socket.player);
     stopPlayer(socket);
     socket.session = null;
@@ -182,7 +191,10 @@ async function handleRestart(socket) {
     send(socket, { type: 'restart', ok: true });
   } catch (error) {
     console.error('restart:', error.message);
-    send(socket, { type: 'restart', ok: false, error: error.message === 'The colony is still alive.' ? error.message : 'Could not start over.' });
+    const message = /world full/.test(error.message)
+      ? WORLD_FULL
+      : error.message === 'The colony is still alive.' ? error.message : 'Could not start over.';
+    send(socket, { type: 'restart', ok: false, error: message });
   }
 }
 
@@ -196,6 +208,19 @@ async function handleCode(socket, message) {
     send(socket, { type: 'code', ok: true });
   } catch (error) {
     send(socket, { type: 'code', ok: false, error: 'Could not save.' });
+  }
+}
+
+async function handleWatch(socket, message) {
+  if (!socket.player) {
+    send(socket, { type: 'watch', ok: false, error: 'Log in to look at other rooms.' });
+    return;
+  }
+  try {
+    const room = await socket.player.watchRoom(message.room);
+    send(socket, { type: 'watch', ok: true, room });
+  } catch (error) {
+    send(socket, { type: 'watch', ok: false, error: error.message });
   }
 }
 
@@ -239,6 +264,7 @@ sockets.on('connection', (socket, request) => {
     }
     if (message.type === 'code') handleCode(socket, message);
     if (message.type === 'restart') handleRestart(socket);
+    if (message.type === 'watch') handleWatch(socket, message);
   });
   socket.on('close', () => {
     stopPlayer(socket);
@@ -255,7 +281,38 @@ world.onEvent((message) => {
   }
 });
 
+async function ensureWorld() {
+  if (process.env.GENERATE_WORLD === '0') return;
+  const api = new ScreepsApi(screepsUrl);
+  let size = 7;
+  try {
+    const world = await api.worldSize();
+    size = Number(world.width) || Number(world.height) || size;
+  } catch (error) {
+    console.error('world-size:', error.message);
+  }
+  if (size > 7) size = 7;
+  const skip = [process.env.ROOM || 'W5N5'];
+  const exists = async (name) => {
+    try {
+      await api.terrain(name);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  };
+  console.log('world: checking ' + size * size + ' rooms');
+  const result = await generateMissingRooms(new URL(screepsUrl).hostname, size, {
+    skip,
+    exists,
+    waitFor: exists,
+    log: (line) => console.log('world: ' + line)
+  });
+  console.log('world: created ' + result.created + ', failed ' + result.failed + ', checked ' + result.total);
+}
+
 server.listen(port, '0.0.0.0', () => {
   console.log('companion listening on ' + port);
   world.start();
+  ensureWorld().catch((error) => console.error('world generation:', error.message));
 });

@@ -144,6 +144,29 @@ h2 {
 
 .panel + .panel { margin-top: 14px; }
 
+.room-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.room-list .note {
+  flex-basis: 100%;
+  margin: 0 0 4px;
+}
+
+.room-chip {
+  padding: 3px 7px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+.room-chip-current {
+  color: var(--hot);
+  border-color: var(--hot);
+}
+
 .log {
   margin: 0;
   padding: 0;

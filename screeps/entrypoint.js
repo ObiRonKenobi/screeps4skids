@@ -17,6 +17,17 @@ if (!fs.existsSync(assetdir)) {
   process.exit(1);
 }
 
+// A database without the seed marker means the world already has rooms, but seed-world.js
+// would generate one on top of the colony. Refuse to boot instead of overwriting it.
+const dbPath = path.join(data, 'db.json');
+const markerPath = path.join(data, 'world-seeded');
+if (fs.existsSync(dbPath) && !fs.existsSync(markerPath)) {
+  console.error('refusing to start: missing world-seeded marker');
+  console.error('db.json exists at ' + dbPath + ' but ' + markerPath + ' does not.');
+  console.error('Copy world-seeded next to db.json before starting, or the colony room will be regenerated.');
+  process.exit(1);
+}
+
 fs.mkdirSync(path.join(data, 'logs'), { recursive: true });
 
 const screepsrc = `

@@ -20,6 +20,9 @@ if (!app) throw new Error('missing app');
 const state: {
   panel: Panel;
   room: string;
+  watched: string;
+  rooms: { owned: string[]; found: string[]; watched: string };
+  scout: string;
   tick: number | null;
   viewer: string;
   colonyUser: string;
@@ -38,6 +41,9 @@ const state: {
 } = {
   panel: 'colony',
   room: '----',
+  watched: '',
+  rooms: { owned: [], found: [], watched: '' },
+  scout: '',
   tick: null,
   viewer: 'VISITOR',
   colonyUser: '',
@@ -154,8 +160,8 @@ function paintChrome() {
   announcedDead = dead;
   tickEl.textContent = state.tick == null ? '----' : String(state.tick);
   userEl.textContent = state.viewer;
-  roomName.textContent = 'ROOM ' + state.room;
-  roomFoot.textContent = 'ROOM ' + state.room;
+  roomName.textContent = 'ROOM ' + (state.watched || state.room);
+  roomFoot.textContent = 'ROOM ' + (state.watched || state.room);
   const signature = state.panel === 'colony'
     ? ['colony', state.selectedId, selectionKey(), state.logs.map((line) => line.text).join('|'), energyKey(), state.status.cpu, state.status.gcl, state.colonyUser, controllerKey(), dead ? 'dead' : '', state.restarting ? 'restart' : '', state.message].join('~')
     : state.panel === 'code'
@@ -165,7 +171,34 @@ function paintChrome() {
     panelSignature = signature;
     panel.replaceChildren(renderPanel());
   }
+  paintRooms();
   view.draw({ terrain: state.terrain, objects: state.objects, selectedId: state.selectedId });
+}
+
+// The room list is patched in place, never rebuilt, so a click always lands on a live button.
+let roomsSlot: HTMLElement | null = null;
+let roomsSignature = '';
+
+function paintRooms() {
+  const wanted = signedIn() && state.panel === 'colony';
+  if (!wanted) {
+    if (roomsSlot) {
+      roomsSlot.remove();
+      roomsSlot = null;
+      roomsSignature = '';
+    }
+    return;
+  }
+  const signature = [state.room, state.watched, state.rooms.owned.join(), state.rooms.found.join()].join('~');
+  if (!roomsSlot) {
+    roomsSlot = document.createElement('div');
+    roomsSlot.id = 'rooms-slot';
+    panel.insertBefore(roomsSlot, panel.firstChild);
+    roomsSignature = '';
+  }
+  if (signature === roomsSignature) return;
+  roomsSignature = signature;
+  roomsSlot.replaceChildren(section('ROOMS', roomList()));
 }
 
 function renderPanel(): HTMLElement {
@@ -183,6 +216,37 @@ function colonyPanel() {
   root.append(section('COLONY STATUS', colonyStatus()));
   root.append(section('UNIT DETAILS', unitList()));
   return root;
+}
+
+function roomList() {
+  const list = document.createElement('div');
+  list.className = 'room-list';
+  const current = state.watched || state.room;
+  const line = document.createElement('p');
+  line.className = 'note';
+  line.textContent = 'Watching ' + current + '. Your colony is ' + state.room + '.';
+  list.append(line);
+  const row = (name: string, tag: string) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = name === current ? 'room-chip room-chip-current' : 'room-chip';
+    button.textContent = name === state.room ? name + ' (HOME)' : name;
+    if (tag) button.title = tag;
+    button.addEventListener('click', () => {
+      if (name === current) return;
+      send({ type: 'watch', room: name });
+    });
+    list.append(button);
+  };
+  state.rooms.owned.forEach((name) => row(name, 'A room you claimed'));
+  state.rooms.found.forEach((name) => row(name, 'A room one of your creeps has seen'));
+  if (!state.rooms.owned.length && !state.rooms.found.length) {
+    const empty = document.createElement('p');
+    empty.className = 'note';
+    empty.textContent = 'No rooms yet. Claim one, or send a creep into another room to record it.';
+    list.append(empty);
+  }
+  return list;
 }
 
 function colonyDead() {
@@ -512,6 +576,22 @@ function codeForm() {
   const help = document.createElement('p');
   help.className = 'note';
   help.textContent = 'This is the main script for your colony. The server runs it every tick. Save sends it to your room.';
+  const templates = document.createElement('div');
+  templates.className = 'room-list';
+  const load = (label: string, text: string) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'room-chip';
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      if (!text) return;
+      state.code = text;
+      state.codeVersion += 1;
+      paintChrome();
+    });
+    templates.append(button);
+  };
+  load('SCOUT TEMPLATE', state.scout);
   const area = document.createElement('textarea');
   area.name = 'source';
   area.spellcheck = false;
@@ -519,7 +599,7 @@ function codeForm() {
   const button = document.createElement('button');
   button.type = 'submit';
   button.textContent = 'SAVE';
-  form.append(help, area, button, note(state.message));
+  form.append(help, templates, area, button, note(state.message));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     state.code = area.value;
@@ -541,7 +621,9 @@ function guide() {
     'Create an account with the signup word you were given, then log in. The map switches to your colony. Open CODE to write and save your script.',
     'Logging in as ' + host + ' stays on this colony and opens CODE for this script.',
     'A colony starts with a spawn, energy sources, and a room controller. A creep is a body of parts: WORK mines, CARRY holds energy, MOVE walks.',
-    'Your first script finds a source, mines it, and carries the energy back to the spawn. Feeding the controller raises the room level and unlocks more buildings.'
+    'Your first script finds a source, mines it, and carries the energy back to the spawn. Feeding the controller raises the room level and unlocks more buildings.',
+    'Log in and the ROOMS section lists your own rooms plus any room one of your creeps has stood in. Write that room into Memory.rooms and it becomes watchable. A scout walks room exits and records what it finds.',
+    'Every account sees only its own rooms. A visitor always sees the host colony, and nobody can open a room they have not claimed or scouted.'
   ];
   paragraphs.forEach((text) => {
     const p = document.createElement('p');
@@ -687,6 +769,12 @@ function send(message: unknown) {
 function apply(message: {
   type?: string;
   room?: string;
+  watched?: string;
+  rooms?: { owned: string[]; found: string[]; watched: string };
+  owned?: string[];
+  found?: string[];
+  scout?: string;
+  source?: string;
   terrain?: string | null;
   tick?: number | null;
   objects?: Record<string, GameObject | null>;
@@ -714,6 +802,8 @@ function apply(message: {
     state.logs = message.logs || [];
     if (message.status) state.status = message.status;
     if (message.colonyUser) state.colonyUser = message.colonyUser;
+    state.watched = signedIn() ? (message.watched || message.room || state.watched) : (message.room || '');
+    if (!signedIn()) state.rooms = { owned: [], found: [], watched: '' };
     if (typeof message.code === 'string') {
       if (message.code !== state.code) {
         state.code = message.code;
@@ -745,6 +835,20 @@ function apply(message: {
     };
     if (message.tick != null) state.tick = message.tick;
   }
+  if (message.type === 'rooms' && signedIn()) {
+    const owned = message.owned || (message.rooms && message.rooms.owned) || [];
+    const found = message.found || (message.rooms && message.rooms.found) || [];
+    const watched = message.watched || (message.rooms && message.rooms.watched) || '';
+    state.rooms = { owned, found, watched };
+    if (watched) state.watched = watched;
+  }
+  if (message.type === 'scout') {
+    state.scout = typeof message.source === 'string' ? message.source : state.scout;
+  }
+  if (message.type === 'watch') {
+    if (message.ok) state.message = '';
+    else state.message = message.error || 'Could not open that room.';
+  }
   if (message.type === 'log' && message.text) {
     state.logs.push({ tick: message.tick ?? null, text: message.text });
     if (state.logs.length > 40) state.logs.shift();
@@ -760,6 +864,8 @@ function apply(message: {
   }
   if (message.type === 'logout') {
     state.viewer = 'VISITOR';
+    state.watched = '';
+    state.rooms = { owned: [], found: [], watched: '' };
     state.code = '';
     state.codeVersion += 1;
     state.panel = 'colony';

@@ -38,6 +38,46 @@ function generateRoom(host, room) {
   ]);
 }
 
+function generateWorld(host, size, options) {
+  const span = Math.max(1, Math.min(25, Math.ceil(Number(size) || 7)));
+  const skip = new Set((options && options.skip) || []);
+  const names = [];
+  for (let y = 0; y < span; y += 1) {
+    for (let x = 0; x < span; x += 1) {
+      const name = 'W' + x + 'N' + y;
+      if (!skip.has(name)) names.push(name);
+    }
+  }
+  return names;
+}
+
+async function generateMissingRooms(host, size, options) {
+  const skip = new Set((options && options.skip) || []);
+  const exists = (options && options.exists) || (async () => false);
+  const waitFor = (options && options.waitFor) || null;
+  const log = (options && options.log) || (() => {});
+  const names = generateWorld(host, size, { skip });
+  let created = 0;
+  let failed = 0;
+  for (const name of names) {
+    if (await exists(name)) continue;
+    try {
+      await generateRoom(host, name);
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        if (!waitFor || (await waitFor(name))) break;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      if (waitFor && !(await waitFor(name))) throw new Error('room did not appear');
+      created += 1;
+      log('generated room ' + name);
+    } catch (error) {
+      failed += 1;
+      log('could not generate ' + name + ': ' + error.message);
+    }
+  }
+  return { created, failed, total: names.length };
+}
+
 function clearRespawnCooldown(host, userId) {
   if (!/^[a-f0-9]{8,}$/i.test(userId)) throw new Error('bad user');
   const command = "storage.db['users'].update({_id:'" + userId + "'},{$set:{lastRespawnDate:0}})";
@@ -65,4 +105,4 @@ function clearRespawnCooldown(host, userId) {
   });
 }
 
-module.exports = { generateRoom, clearRespawnCooldown };
+module.exports = { generateRoom, generateWorld, generateMissingRooms, clearRespawnCooldown };

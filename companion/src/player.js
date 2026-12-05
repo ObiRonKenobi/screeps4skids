@@ -1,6 +1,6 @@
-const { STARTER_MAIN, gclLevel, roomCandidates, spawnTiles } = require('./screeps');
+const { STARTER_MAIN, gclLevel, roomCandidates, roomXY, spawnTiles } = require('./screeps');
 const { openGameSocket, handleFrame, pick } = require('./world');
-const { generateRoom, clearRespawnCooldown } = require('./cli');
+const { clearRespawnCooldown } = require('./cli');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -31,6 +31,8 @@ class PlayerView {
     this.seedStarter = options.seedStarter !== false;
     this.gcl = gclLevel(options.gcl);
     this.room = null;
+    this.watched = null;
+    this.ranksCache = null;
     this.terrain = null;
     this.objects = {};
     this.users = {};
@@ -110,6 +112,7 @@ class PlayerView {
     return {
       type: 'snapshot',
       room: this.room,
+      watched: this.watched || this.room,
       terrain: this.terrain,
       tick: this.tick,
       objects: this.objects,
@@ -124,6 +127,7 @@ class PlayerView {
 
   async prepare() {
     await this.ensureColony();
+    this.watched = this.room;
     this.code = await readMain(this.api);
     this.terrain = await this.api.terrain(this.room);
     const time = await this.api.time();
@@ -131,6 +135,7 @@ class PlayerView {
     this.ready = true;
     this.logs.push({ tick: this.tick, text: 'This is ' + this.username + "'s colony." });
     this.emit(this.snapshot());
+    await this.publishRooms();
   }
 
   watch() {
@@ -145,6 +150,66 @@ class PlayerView {
   stop() {
     this.stopped = true;
     if (this.feed) this.feed.close();
+  }
+
+  // Owned rooms plus rooms this player's own script has recorded in Memory.rooms.
+  async roomList() {
+    const owned = [];
+    if (this.room) owned.push(this.room);
+    let found = [];
+    try {
+      const memory = await this.api.memory();
+      const rooms = (memory && memory.rooms) || {};
+      Object.keys(rooms).forEach((name) => {
+        const row = rooms[name] || {};
+        if (!/^[WE]\d+[NS]\d+$/.test(name)) return;
+        if (name === this.room) return;
+        if (row.owner && String(row.owner) === String(this.userId)) return;
+        found.push(name);
+      });
+    } catch (error) {
+      found = [];
+    }
+    found.sort();
+    return { owned, found, watched: this.watched || this.room };
+  }
+
+  async allowedRooms() {
+    const list = await this.roomList();
+    return new Set(list.owned.concat(list.found));
+  }
+
+  async watchRoom(room) {
+    if (!/^[WE]\d+[NS]\d+$/.test(String(room || ''))) throw new Error('bad room');
+    const allowed = await this.allowedRooms();
+    if (!allowed.has(room)) throw new Error('not a room you can see');
+    if (room === (this.watched || this.room)) return room;
+    const terrain = await this.api.terrain(room);
+    this.watched = room;
+    this.terrain = terrain;
+    this.objects = {};
+    this.objectsReady = false;
+    this.authed = false;
+    this.logs = [];
+    this.emit(this.snapshot());
+    const list = await this.roomList();
+    this.emit({ type: 'rooms', ...list });
+    if (this.feed) this.feed.close();
+    return room;
+  }
+
+  watchHome() {
+    this.watched = this.room;
+  }
+
+  // Rooms the player can switch between, re-read from Memory and sent to one socket.
+  async publishRooms() {
+    try {
+      const list = await this.roomList();
+      this.emit({ type: 'rooms', ...list });
+    } catch (error) {
+      console.error('room list:', error.message);
+    }
   }
 
   isDead() {
@@ -222,16 +287,17 @@ class PlayerView {
     } catch (error) {
       console.error('world-size:', error.message);
     }
-    for (const name of roomCandidates(size)) {
-      if (name === this.ownerRoom) continue;
+    const ranks = await this.colonyRanks(size);
+    const candidates = await this.emptyRooms(size);
+    if (!candidates.length) throw new Error('world full');
+    candidates.sort((a, b) => this.roomScore(b, ranks) - this.roomScore(a, ranks));
+    for (const name of candidates) {
       let terrain = null;
       try {
         terrain = await this.api.terrain(name);
       } catch (error) {
-        await generateRoom(this.cliHost, name);
-        terrain = await this.waitForTerrain(name);
+        continue;
       }
-      if (await this.roomOwned(name)) continue;
       const tiles = spawnTiles(terrain);
       for (const tile of tiles) {
         try {
@@ -256,7 +322,113 @@ class PlayerView {
         }
       }
     }
-    throw new Error('no free room');
+    throw new Error('world full');
+  }
+
+  // Every room that has terrain and no owner, never the owner's home room.
+  async emptyRooms(size) {
+    const names = roomCandidates(size);
+    const open = [];
+    for (const name of names) {
+      if (name === this.ownerRoom) continue;
+      try {
+        await this.api.terrain(name);
+      } catch (error) {
+        continue;
+      }
+      if (await this.roomOwned(name)) continue;
+      open.push(name);
+    }
+    return open;
+  }
+
+  // Rooms other players hold, with a rough strength. Cached briefly so one signup
+  // does not re-probe the whole map for the next.
+  async colonyRanks(size) {
+    const now = Date.now();
+    if (this.ranksCache && now - this.ranksCache.at < 5 * 60 * 1000) return this.ranksCache.rows;
+    const rows = [];
+    for (const name of roomCandidates(size)) {
+      if (name === this.ownerRoom) {
+        rows.push({ room: name, level: 6 });
+        continue;
+      }
+      let owner = null;
+      try {
+        const overview = await this.api.request('GET', '/api/game/room-overview?room=' + encodeURIComponent(name), null, true);
+        owner = overview && overview.owner;
+      } catch (error) {
+        continue;
+      }
+      if (!owner) continue;
+      const level = await this.probeLevel(name);
+      rows.push({ room: name, level });
+    }
+    this.ranksCache = { at: now, rows };
+    return rows;
+  }
+
+  // Reads a room's controller level from one short socket subscription.
+  async probeLevel(room) {
+    const api = this.api;
+    return new Promise((resolve) => {
+      let settled = false;
+      let feed = null;
+      const finish = (level) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (feed) feed.close();
+        resolve(level);
+      };
+      const timer = setTimeout(() => finish(0), 8000);
+      let authed = false;
+      try {
+        feed = openGameSocket(api.baseUrl, (socket, frame) => {
+          if (typeof frame !== 'string') return;
+          if (frame.startsWith('auth ok')) {
+            socket.send('subscribe room:' + room);
+            return;
+          }
+          if (!authed && (frame.startsWith('time ') || frame.startsWith('protocol '))) {
+            authed = true;
+            socket.send('auth ' + api.token);
+            return;
+          }
+          let payload = null;
+          try {
+            payload = JSON.parse(frame);
+          } catch (error) {
+            return;
+          }
+          if (!Array.isArray(payload) || payload[0] !== 'room:' + room) return;
+          const objects = (payload[1] || {}).objects || {};
+          for (const id in objects) {
+            const object = objects[id];
+            if (object && object.type === 'controller') finish(Number(object.level) || 0);
+          }
+        });
+      } catch (error) {
+        finish(0);
+      }
+    });
+  }
+
+  roomScore(name, ranks) {
+    const here = roomXY(name);
+    let score = Math.random() * 2;
+    let nearestWeak = 99;
+    for (const row of ranks) {
+      const there = roomXY(row.room);
+      const dist = Math.max(Math.abs(here.x - there.x), Math.abs(here.y - there.y));
+      if (row.level >= 5) {
+        if (dist < 4) score -= (4 - dist) * 12;
+      } else if (dist < nearestWeak) {
+        nearestWeak = dist;
+      }
+    }
+    if (nearestWeak < 99) score += Math.max(0, 8 - nearestWeak) * 2;
+    return score;
   }
 
   async waitForTerrain(room) {

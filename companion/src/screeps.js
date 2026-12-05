@@ -1,3 +1,5 @@
+const zlib = require('zlib');
+
 const STARTER_MAIN = `module.exports.loop = function () {
     var spawn = Game.spawns.Spawn1;
     var creeps = Object.keys(Game.creeps);
@@ -18,6 +20,62 @@ const STARTER_MAIN = `module.exports.loop = function () {
         }
     }
 };
+`;
+
+const SCOUT_MAIN = `module.exports.loop = function () {
+    Memory.rooms = Memory.rooms || {};
+    var spawn = Game.spawns.Spawn1;
+    var home = spawn && spawn.room;
+    if (!spawn || !home) return;
+
+    if (!Memory.scout || !Game.creeps[Memory.scout]) {
+        Memory.scout = 'scout' + Game.time;
+        spawn.spawnCreep([MOVE], Memory.scout, { memory: { role: 'scout' } });
+    }
+
+    var names = Object.keys(Game.creeps);
+    for (var i = 0; i < names.length; i++) {
+        var creep = Game.creeps[names[i]];
+        if (creep.room.controller && creep.room.controller.owner && creep.room.controller.owner.username !== creep.owner.username) {
+            Memory.rooms[creep.room.name] = {
+                seen: Game.time,
+                owner: creep.room.controller.owner.username,
+                x: creep.room.controller.pos.x,
+                y: creep.room.controller.pos.y
+            };
+        }
+        var exits = creep.room.find(FIND_EXIT);
+        if (!exits.length) continue;
+        var next = null;
+        for (var e = 0; e < exits.length; e++) {
+            var roomName = creep.room.name;
+            var target = exits[e];
+            var neighbor = creep.room.name;
+            if (target.x === 0) neighbor = stepRoom(roomName, -1, 0);
+            else if (target.x === 49) neighbor = stepRoom(roomName, 1, 0);
+            else if (target.y === 0) neighbor = stepRoom(roomName, 0, 1);
+            else neighbor = stepRoom(roomName, 0, -1);
+            if (!Memory.seen || !Memory.seen[neighbor]) {
+                next = target;
+                Memory.seen = Memory.seen || {};
+                Memory.seen[neighbor] = true;
+                break;
+            }
+        }
+        if (!next) next = exits[Math.floor(Math.random() * exits.length)];
+        creep.moveTo(next);
+    }
+};
+
+function stepRoom(name, dx, dy) {
+    var match = /^([WE])(\\d+)([NS])(\\d+)$/.exec(name);
+    if (!match) return name;
+    var x = match[1] === 'W' ? Number(match[2]) : -Number(match[2]);
+    var y = match[3] === 'N' ? Number(match[4]) : -Number(match[4]);
+    x += dx;
+    y += dy;
+    return (x >= 0 ? 'W' + x : 'E' + (-x)) + (y >= 0 ? 'N' + y : 'S' + (-y));
+}
 `;
 
 class ScreepsApi {
@@ -110,6 +168,17 @@ class ScreepsApi {
   time() {
     return this.request('GET', '/api/game/time', null, false);
   }
+
+  async memory() {
+    const data = await this.request('GET', '/api/user/memory', null, true);
+    const raw = data && data.data;
+    if (typeof raw !== 'string') return raw || {};
+    if (raw.startsWith('gz:')) {
+      const buffer = Buffer.from(raw.slice(3), 'base64');
+      return JSON.parse(zlib.gunzipSync(buffer).toString('utf8'));
+    }
+    return JSON.parse(raw);
+  }
 }
 
 function gclLevel(points) {
@@ -130,6 +199,15 @@ function roomCandidates(size) {
   return names;
 }
 
+function roomXY(name) {
+  const match = /^([WE])(\d+)([NS])(\d+)$/.exec(String(name || ''));
+  if (!match) return { x: 0, y: 0 };
+  return {
+    x: match[1] === 'W' ? Number(match[2]) : -Number(match[2]),
+    y: match[3] === 'S' ? Number(match[4]) : -Number(match[4])
+  };
+}
+
 function spawnTiles(terrain) {
   const plain = (x, y) => x >= 2 && y >= 2 && x <= 47 && y <= 47 && terrain[y * 50 + x] === '0';
   const tiles = [];
@@ -146,8 +224,10 @@ function spawnTiles(terrain) {
 
 module.exports = {
   STARTER_MAIN,
+  SCOUT_MAIN,
   ScreepsApi,
   gclLevel,
   roomCandidates,
+  roomXY,
   spawnTiles
 };

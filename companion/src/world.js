@@ -1,5 +1,5 @@
 const WebSocket = require('ws');
-const { STARTER_MAIN, ScreepsApi, gclLevel, roomCandidates, spawnTiles } = require('./screeps');
+const { STARTER_MAIN, SCOUT_MAIN, ScreepsApi, gclLevel, roomCandidates, spawnTiles } = require('./screeps');
 
 const KEEP = ['_id', 'type', 'x', 'y', 'name', 'hits', 'hitsMax', 'store', 'storeCapacityResource', 'energy', 'energyCapacity', 'spawning', 'user', 'level', 'progress', 'progressTotal', 'mineralType', 'body', 'structureType'];
 
@@ -282,7 +282,7 @@ function handleFrame(state, socket, frame) {
   }
   if (frame.startsWith('auth ok ')) {
     state.api.token = frame.slice('auth ok '.length).trim();
-    socket.send('subscribe room:' + state.room);
+    socket.send('subscribe room:' + (state.watched || state.room));
     if (state.userId) socket.send('subscribe user:' + state.userId + '/cpu');
     return;
   }
@@ -298,7 +298,8 @@ function handleFrame(state, socket, frame) {
   }
   if (!Array.isArray(payload) || payload.length < 2) return;
   const [channel, data] = payload;
-  if (channel === 'room:' + state.room && data) {
+  const roomChannel = 'room:' + (state.watched || state.room);
+  if (channel === roomChannel && data) {
     if (typeof data.gameTime === 'number') state.tick = data.gameTime;
     state.applyUsers(data.users);
     state.applyObjects(data.objects, state.objectsReady);

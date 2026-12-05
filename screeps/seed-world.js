@@ -1,5 +1,6 @@
 const fs = require('fs');
 const net = require('net');
+const crypto = require('crypto');
 
 const marker = '/data/world-seeded';
 const room = process.env.ROOM || 'W5N5';
@@ -8,12 +9,38 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function systemUserCommand() {
+  const salt = crypto.randomBytes(32).toString('hex');
+  const doc = {
+    username: 'Screeps',
+    usernameLower: 'screeps',
+    email: 'screeps@players.screeps.local',
+    cpu: 0,
+    cpuAvailable: 0,
+    registeredDate: new Date().toISOString(),
+    blocked: true,
+    money: 0,
+    gcl: 0,
+    salt,
+    password: crypto.createHash('sha256').update('system' + salt).digest('hex'),
+    rooms: []
+  };
+  return (
+    "storage.db.users.findOne({usernameLower:'screeps'}).then(u=>u?null:storage.db.users.insert(" +
+    JSON.stringify(doc) +
+    '))'
+  );
+}
+
 function seedOnce() {
   return new Promise((resolve, reject) => {
     const socket = net.connect(21026, '127.0.0.1');
     let buf = '';
     let step = 0;
     const commands = [
+      // Death and respawn convert a player's structures to ruins owned by this account.
+      // Without it respawnUser fails with "no system user" and a dead colony is never reset.
+      systemUserCommand(),
       "map.generateRoom('" + room + "', {sources: 2, controller: true})",
       'map.updateTerrainData()'
     ];
