@@ -23,6 +23,7 @@ export interface RenderState {
   terrain: string | null;
   objects: Record<string, GameObject>;
   selectedId: string | null;
+  hostile?: (object: GameObject) => boolean;
 }
 
 const ROOM = 50;
@@ -165,12 +166,13 @@ export class RoomView {
     for (const object of list) {
       const x = (object.x || 0) * this.cell;
       const y = (object.y || 0) * this.cell;
-      drawGlyph(ctx, object, x, y, this.cell);
-      if (object._id === state.selectedId) brackets(ctx, x, y, this.cell);
+      const hostile = state.hostile ? state.hostile(object) : false;
+      drawGlyph(ctx, object, x, y, this.cell, hostile);
+      if (object._id === state.selectedId) brackets(ctx, x, y, this.cell, hostile);
     }
     const selected = state.selectedId ? state.objects[state.selectedId] : undefined;
     if (selected && isRoad(selected) && Number.isFinite(selected.x) && Number.isFinite(selected.y)) {
-      brackets(ctx, (selected.x || 0) * this.cell, (selected.y || 0) * this.cell, this.cell);
+      brackets(ctx, (selected.x || 0) * this.cell, (selected.y || 0) * this.cell, this.cell, false);
     }
   }
 }
@@ -499,9 +501,11 @@ function outline(rows: string[]) {
   }).join(''));
 }
 
-function drawGlyph(ctx: CanvasRenderingContext2D, object: GameObject, x: number, y: number, cell: number) {
+function drawGlyph(ctx: CanvasRenderingContext2D, object: GameObject, x: number, y: number, cell: number, hostile = false) {
   const rows = SPRITES[glyphKey(object)] || SPRITES.site;
-  const picture = object.type === 'constructionSite' ? outline(rows) : rows;
+  let picture = object.type === 'constructionSite' ? outline(rows) : rows;
+  // An enemy creep is the same silhouette in red, so friend and foe read at a glance.
+  if (hostile && object.type === 'creep') picture = picture.map((row) => row.replace(/g/g, 'r'));
   blit(ctx, x, y, cell, picture);
 }
 
@@ -522,9 +526,9 @@ function blit(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number,
   }
 }
 
-function brackets(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number) {
+function brackets(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number, hostile = false) {
   const arm = Math.max(2, Math.floor(cell * 0.3));
-  ctx.strokeStyle = CREAM;
+  ctx.strokeStyle = hostile ? RED : CREAM;
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(x, y + arm);

@@ -194,7 +194,10 @@ class PlayerView {
     this.emit(this.snapshot());
     const list = await this.roomList();
     this.emit({ type: 'rooms', ...list });
+    // Closing the feed does not bring it back on its own: the socket's done promise resolves and
+    // nothing listens for it here. Reopen explicitly so the new room actually streams objects.
     if (this.feed) this.feed.close();
+    this.watch();
     return room;
   }
 

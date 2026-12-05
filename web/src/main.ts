@@ -25,6 +25,7 @@ const state: {
   scout: string;
   tick: number | null;
   viewer: string;
+  viewerId: string;
   colonyUser: string;
   terrain: string | null;
   objects: Record<string, GameObject>;
@@ -46,6 +47,7 @@ const state: {
   scout: '',
   tick: null,
   viewer: 'VISITOR',
+  viewerId: '',
   colonyUser: '',
   terrain: null,
   objects: {},
@@ -172,7 +174,18 @@ function paintChrome() {
     panel.replaceChildren(renderPanel());
   }
   paintRooms();
-  view.draw({ terrain: state.terrain, objects: state.objects, selectedId: state.selectedId });
+  view.draw({ terrain: state.terrain, objects: state.objects, selectedId: state.selectedId, hostile: isHostile });
+}
+
+// A creep belongs to someone else when it is not ours. A visitor is watching the host's
+// colony, so the host's creeps read as friendly and any third party reads as hostile.
+function isHostile(object: GameObject) {
+  if (!object || object.type !== 'creep') return false;
+  if (!object.user) return false;
+  const owner = object.user;
+  if (state.viewerId) return owner !== state.viewerId;
+  const host = Object.keys(state.users).find((id) => state.users[id].username === state.colonyUser);
+  return Boolean(host) && owner !== host;
 }
 
 // The room list is patched in place, never rebuilt, so a click always lands on a live button.
@@ -188,6 +201,12 @@ function paintRooms() {
       roomsSignature = '';
     }
     return;
+  }
+  // renderPanel() calls replaceChildren, which detaches the slot without clearing our handle.
+  // Re-attach whenever the node we hold is no longer in the document.
+  if (roomsSlot && !roomsSlot.isConnected) {
+    roomsSlot = null;
+    roomsSignature = '';
   }
   const signature = [state.room, state.watched, state.rooms.owned.join(), state.rooms.found.join()].join('~');
   if (!roomsSlot) {
@@ -251,6 +270,9 @@ function roomList() {
 
 function colonyDead() {
   if (!signedIn() || !state.terrain) return false;
+  // Only judge death on the player's own home room. A scouted room has no spawn of theirs,
+  // and showing START OVER while watching someone else's room is wrong.
+  if (state.watched && state.watched !== state.room) return false;
   const objects = Object.values(state.objects);
   if (objects.some((object) => object.type === 'creep')) return false;
   if (objects.some((object) => object.type === 'spawn' && object.spawning)) return false;
@@ -443,6 +465,13 @@ function unitList() {
     return list;
   }
   const owner = object.user && state.users[object.user] ? state.users[object.user].username : '';
+  if (object.type === 'creep' && isHostile(object)) {
+    // An enemy tells you who it belongs to and nothing else. No name, cargo, health, or parts.
+    addRow(list, 'TYPE', 'hostile creep');
+    if (owner) addRow(list, 'OWNER', owner);
+    if (position) addRow(list, 'POSITION', position);
+    return list;
+  }
   if (object.type === 'constructionSite') {
     addRow(list, 'NAME', 'construction site');
     addRow(list, 'TYPE', structureLabel(object.structureType));
@@ -786,6 +815,7 @@ function apply(message: {
   ok?: boolean;
   error?: string;
   username?: string;
+  userId?: string;
   step?: string;
   energy?: number;
   capacity?: number;
@@ -856,6 +886,7 @@ function apply(message: {
   if (message.type === 'auth') {
     if (message.ok && message.username) {
       state.viewer = message.username;
+      state.viewerId = message.userId || '';
       state.message = '';
       state.panel = 'colony';
     } else {
@@ -864,6 +895,7 @@ function apply(message: {
   }
   if (message.type === 'logout') {
     state.viewer = 'VISITOR';
+    state.viewerId = '';
     state.watched = '';
     state.rooms = { owned: [], found: [], watched: '' };
     state.code = '';
@@ -900,7 +932,7 @@ function apply(message: {
 connect();
 paintChrome();
 requestAnimationFrame(function frame() {
-  view.draw({ terrain: state.terrain, objects: state.objects, selectedId: state.selectedId });
+  view.draw({ terrain: state.terrain, objects: state.objects, selectedId: state.selectedId, hostile: isHostile });
   requestAnimationFrame(frame);
 });
 window.addEventListener('resize', () => view.fit());

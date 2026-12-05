@@ -153,7 +153,7 @@ async function handleLogin(socket, message, ip) {
     socket.player = player;
     socket.session = { username: player.username, userId: player.userId };
     player.onEvent((update) => send(socket, update));
-    send(socket, { type: 'auth', ok: true, username: socket.session.username });
+    send(socket, { type: 'auth', ok: true, username: socket.session.username, userId: socket.session.userId });
     send(socket, { type: 'scout', source: SCOUT_MAIN });
     await player.prepare();
     player.watch();
