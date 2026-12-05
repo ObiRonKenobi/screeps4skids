@@ -481,12 +481,29 @@ function unitList() {
     addRow(list, 'PROGRESS', total > 0 ? formatNumber(progress) + ' / ' + formatNumber(total) : formatNumber(progress));
     return list;
   }
+  // A mineral is not "mineral". Name the element and show how much is left.
+  if (object.type === 'mineral') {
+    addRow(list, 'NAME', mineralName(object.mineralType));
+    addRow(list, 'TYPE', 'mineral deposit');
+    if (position) addRow(list, 'POSITION', position);
+    if (object.mineralAmount != null) addRow(list, 'AMOUNT', formatNumber(object.mineralAmount));
+    if (object.density != null) addRow(list, 'DENSITY', String(object.density));
+    if (object.ticksToRegeneration != null) addRow(list, 'REGENERATES IN', formatNumber(object.ticksToRegeneration) + ' ticks');
+    return list;
+  }
+  if (object.type === 'source') {
+    addRow(list, 'TYPE', 'energy source');
+    if (position) addRow(list, 'POSITION', position);
+    addRow(list, 'ENERGY', formatNumber(object.energy ?? 0) + ' / ' + formatNumber(object.energyCapacity ?? 3000));
+    return list;
+  }
   addRow(list, 'NAME', object.name || object.type || 'object');
   addRow(list, 'TYPE', object.type || '----');
   if (position) addRow(list, 'POSITION', position);
   if (owner) addRow(list, 'OWNER', owner);
   if (object.hits != null) addRow(list, 'HEALTH', object.hits + '/' + (object.hitsMax ?? object.hits));
-  addRow(list, 'CARGO', cargo(object));
+  // Only structures with a store can hold cargo. Printing CARGO 0 on a road or controller is noise.
+  if (object.store || object.energy != null || object.energyCapacity != null) addRow(list, 'CARGO', cargo(object));
   if (object.level != null) addRow(list, 'LEVEL', String(object.level));
   const target = controllerTarget(object);
   if (object.type === 'controller' && target > 0) {
@@ -513,6 +530,20 @@ function selectionKey() {
     return position;
   }
   return positionText(state.selectedTile?.x, state.selectedTile?.y);
+}
+
+function mineralName(type?: string) {
+  const names: Record<string, string> = {
+    H: 'hydrogen',
+    O: 'oxygen',
+    U: 'utrium',
+    L: 'lemergium',
+    K: 'keanium',
+    Z: 'zynthium',
+    X: 'catalyst'
+  };
+  if (!type) return 'unknown mineral';
+  return names[type] || type;
 }
 
 function structureLabel(type?: string) {

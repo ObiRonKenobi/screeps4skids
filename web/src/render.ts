@@ -17,6 +17,10 @@ export interface GameObject {
   progressTotal?: number;
   body?: unknown[];
   structureType?: string;
+  mineralType?: string;
+  mineralAmount?: number;
+  density?: number;
+  ticksToRegeneration?: number;
 }
 
 export interface RenderState {
