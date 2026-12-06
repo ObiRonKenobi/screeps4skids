@@ -34,6 +34,7 @@ const state: {
   status: Status;
   selectedId: string | null;
   selectedTile: { x: number; y: number } | null;
+  lastSeen: Record<string, { object: GameObject; tick: number | null; room: string }>;
   createStep: 'code' | 'password';
   message: string;
   code: string;
@@ -56,6 +57,7 @@ const state: {
   status: { energy: 0, capacity: 0, cpu: null, gcl: null },
   selectedId: null,
   selectedTile: null,
+  lastSeen: {},
   createStep: 'code',
   message: '',
   code: '',
@@ -254,42 +256,61 @@ function viewingBanner() {
 }
 
 function roomList() {
-  const list = document.createElement('div');
-  list.className = 'room-list';
+  const wrap = document.createElement('div');
+  wrap.className = 'room-list';
   const current = state.watched || state.room;
   const line = document.createElement('p');
   line.className = 'note';
   line.textContent = 'Watching ' + current + '. Your colony is ' + state.room + '.';
-  list.append(line);
-  const row = (name: string, tag: string) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = name === current ? 'room-chip room-chip-current' : 'room-chip';
-    const info = state.rooms.meta ? state.rooms.meta[name] : undefined;
+  wrap.append(line);
+
+  const meta = state.rooms.meta || {};
+  const describe = (name: string) => {
+    const info = meta[name];
     const bits: string[] = [];
-    if (info && info.mineral) bits.push(mineralName(info.mineral));
-    else if (info && info.mineral === '') bits.push('no mineral');
-    if (info && !info.owner) bits.push('unclaimed');
-    else if (info && info.owner) bits.push(info.owner);
-    if (info && info.level) bits.push('level ' + info.level);
-    const label = name === state.room ? name + ' (HOME)' : name;
-    button.textContent = bits.length ? label + ' - ' + bits.join(', ') : label;
-    if (tag) button.title = tag;
-    button.addEventListener('click', () => {
-      if (name === current) return;
-      send({ type: 'watch', room: name });
-    });
-    list.append(button);
+    if (info) {
+      if (info.mineral) bits.push(mineralName(info.mineral));
+      else bits.push('no mineral');
+      if (!info.owner) bits.push('unclaimed');
+      else bits.push(info.owner);
+      if (info.level) bits.push('level ' + info.level);
+    }
+    return bits.length ? name + ' - ' + bits.join(', ') : name;
   };
-  state.rooms.owned.forEach((name) => row(name, 'A room you claimed'));
-  state.rooms.found.forEach((name) => row(name, 'A room one of your creeps has seen'));
-  if (!state.rooms.owned.length && !state.rooms.found.length) {
-    const empty = document.createElement('p');
-    empty.className = 'note';
-    empty.textContent = 'No rooms yet. Claim one, or send a creep into another room to record it.';
-    list.append(empty);
-  }
-  return list;
+
+  const picker = (label: string, names: string[], empty: string) => {
+    const field = document.createElement('label');
+    field.className = 'room-pick';
+    field.append(document.createTextNode(label));
+    const select = document.createElement('select');
+    if (!names.length) {
+      const option = document.createElement('option');
+      option.textContent = empty;
+      option.value = '';
+      select.append(option);
+      select.disabled = true;
+    } else {
+      names.forEach((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name === state.room ? describe(name) + ' (HOME)' : describe(name);
+        option.selected = name === current;
+        select.append(option);
+      });
+    }
+    select.addEventListener('change', () => {
+      const picked = select.value;
+      if (picked && picked !== current) send({ type: 'watch', room: picked });
+    });
+    field.append(select);
+    return field;
+  };
+
+  const claimed = state.rooms.owned.slice().sort();
+  const visited = state.rooms.found.slice().sort();
+  wrap.append(picker('CLAIMED', claimed, 'No rooms claimed yet'));
+  wrap.append(picker('VISITED', visited, 'No rooms discovered yet'));
+  return wrap;
 }
 
 function colonyDead() {
@@ -482,7 +503,17 @@ function positionText(x?: number, y?: number) {
 
 function unitList() {
   const list = document.createElement('dl');
-  const object = state.selectedId ? state.objects[state.selectedId] : undefined;
+  const live = state.selectedId ? state.objects[state.selectedId] : undefined;
+  // When the selected object has left this room, fall back to the last snapshot of it so the
+  // panel does not blank out while a scout crosses a border.
+  const remembered = !live && state.selectedId ? state.lastSeen[state.selectedId] : undefined;
+  const object = live || (remembered ? remembered.object : undefined);
+  if (object && remembered) {
+    const away = document.createElement('p');
+    away.className = 'note';
+    away.textContent = 'Not in this room now. Last seen in ' + remembered.room + ' at tick ' + (remembered.tick ?? '----') + '.';
+    list.append(away);
+  }
   const position = object
     ? positionText(object.x, object.y)
     : positionText(state.selectedTile?.x, state.selectedTile?.y);
@@ -708,22 +739,25 @@ function objectsOnTile(x: number, y: number) {
 
 function selectionKey() {
   const object = state.selectedId ? state.objects[state.selectedId] : undefined;
-  if (object) {
-    const position = positionText(object.x, object.y);
+  const remembered = !object && state.selectedId ? state.lastSeen[state.selectedId] : undefined;
+  const shown = object || (remembered ? remembered.object : undefined);
+  if (shown) {
+    const position = positionText(shown.x, shown.y);
     // Include the values the panel shows, or a selected creep's cargo and a spawn's timer
     // stay stale until you click something else.
     return [
       position,
-      object.structureType || '',
-      object.progress ?? 0,
-      object.progressTotal ?? 0,
-      object.store ? Object.keys(object.store).sort().map((key) => key + ':' + object.store?.[key]).join('|') : '',
-      object.storeCapacity ?? '',
-      object.hits ?? '',
-      object.ticksToLive ?? '',
-      object.fatigue ?? '',
-      object.spawning ? object.spawning.name + ':' + (object.spawning.remainingTime ?? '') : '',
-      object.level ?? ''
+      shown.structureType || '',
+      shown.progress ?? 0,
+      shown.progressTotal ?? 0,
+      shown.store ? Object.keys(shown.store).sort().map((key) => key + ':' + shown.store?.[key]).join('|') : '',
+      shown.storeCapacity ?? '',
+      shown.hits ?? '',
+      shown.ticksToLive ?? '',
+      shown.fatigue ?? '',
+      shown.spawning ? shown.spawning.name + ':' + (shown.spawning.remainingTime ?? '') : '',
+      shown.level ?? '',
+      object ? 'here' : 'away'
     ].join(':');
   }
   return positionText(state.selectedTile?.x, state.selectedTile?.y);
@@ -1160,16 +1194,27 @@ function apply(message: {
       state.code = '';
       state.codeVersion += 1;
     }
-    state.selectedId = null;
+    // Keep the selected object across a room switch so watching a scout's room does not lose
+    // the selection. The panel falls back to the last snapshot when it leaves the room.
     state.selectedTile = null;
+    state.lastSeen = {};
     view.fit();
   }
   if (message.type === 'patch') {
     if (message.tick != null) state.tick = message.tick;
     if (message.users) Object.assign(state.users, message.users);
     Object.entries(message.objects || {}).forEach(([id, value]) => {
-      if (value == null) delete state.objects[id];
-      else state.objects[id] = Object.assign({}, state.objects[id], value, { _id: id });
+      if (value == null) {
+        // Remember what was there. A scout crossing rooms leaves this room's subscription
+        // every other tick, and the panel should keep showing it instead of blanking out.
+        const previous = state.objects[id];
+        if (previous) state.lastSeen[id] = { object: previous, tick: state.tick, room: state.watched || state.room };
+        delete state.objects[id];
+      } else {
+        const next = Object.assign({}, state.objects[id], value, { _id: id });
+        state.objects[id] = next;
+        state.lastSeen[id] = { object: next, tick: state.tick, room: state.watched || state.room };
+      }
     });
     if (message.status) state.status = message.status;
   }

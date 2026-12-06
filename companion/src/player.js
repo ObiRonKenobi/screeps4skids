@@ -95,7 +95,9 @@ class PlayerView {
     Object.entries(patch).forEach(([id, value]) => {
       if (value == null) {
         const previous = this.objects[id];
-        if (announce && previous && previous.type === 'creep') {
+        // A scout or claimer crosses rooms constantly, and each crossing looks like arrive and
+        // leave. Those two lines are noise, so only real deaths get logged.
+        if (announce && previous && previous.type === 'creep' && !/^(claim|scout)/.test(previous.name || '')) {
           this.pushLog((previous.name || 'creep') + ' is gone');
         }
         delete this.objects[id];
