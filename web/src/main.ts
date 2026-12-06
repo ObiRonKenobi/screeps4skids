@@ -83,6 +83,7 @@ app.innerHTML = `
         <button type="button" data-panel="create">CREATE ACCOUNT</button>
         <button type="button" data-panel="guide">HOW TO PLAY</button>
       </nav>
+      <div id="rooms-host"></div>
       <div id="panel"></div>
     </aside>
   </div>
@@ -93,6 +94,7 @@ const userEl = document.querySelector('#user') as HTMLElement;
 const roomName = document.querySelector('#room-name') as HTMLElement;
 const roomFoot = document.querySelector('#room-foot') as HTMLElement;
 const panel = document.querySelector('#panel') as HTMLElement;
+const roomsHost = document.querySelector('#rooms-host') as HTMLElement;
 const canvas = document.querySelector('#room') as HTMLCanvasElement;
 const view = new RoomView(canvas);
 
@@ -190,7 +192,8 @@ function isHostile(object: GameObject) {
   return Boolean(host) && owner !== host;
 }
 
-// The room list is patched in place, never rebuilt, so a click always lands on a live button.
+// The room menus live outside #panel. The colony panel is rebuilt whenever energy or cpu
+// changes, and rebuilding a <select> closes it before the choice can fire.
 let roomsSlot: HTMLElement | null = null;
 let roomsSignature = '';
 
@@ -204,17 +207,17 @@ function paintRooms() {
     }
     return;
   }
-  // renderPanel() calls replaceChildren, which detaches the slot without clearing our handle.
-  // Re-attach whenever the node we hold is no longer in the document.
-  if (roomsSlot && !roomsSlot.isConnected) {
-    roomsSlot = null;
-    roomsSignature = '';
-  }
-  const signature = [state.room, state.watched, state.rooms.owned.join(), state.rooms.found.join()].join('~');
+  if (roomsSlot && !roomsSlot.isConnected) roomsHost.append(roomsSlot);
+  const meta = state.rooms.meta || {};
+  const metaKey = Object.keys(meta).sort().map((name) => {
+    const info = meta[name];
+    return [name, info.mineral || '', info.owner || '', info.level || 0].join(':');
+  }).join(',');
+  const signature = [state.room, state.watched, state.rooms.owned.join(), state.rooms.found.join(), metaKey, state.message].join('~');
   if (!roomsSlot) {
     roomsSlot = document.createElement('div');
     roomsSlot.id = 'rooms-slot';
-    panel.insertBefore(roomsSlot, panel.firstChild);
+    roomsHost.append(roomsSlot);
     roomsSignature = '';
   }
   if (signature === roomsSignature) return;
@@ -261,7 +264,9 @@ function roomList() {
   const current = state.watched || state.room;
   const line = document.createElement('p');
   line.className = 'note';
-  line.textContent = 'Watching ' + current + '. Your colony is ' + state.room + '.';
+  line.textContent = state.message
+    ? state.message
+    : 'Watching ' + current + '. Your colony is ' + state.room + '.';
   wrap.append(line);
 
   const meta = state.rooms.meta || {};
@@ -290,17 +295,26 @@ function roomList() {
       select.append(option);
       select.disabled = true;
     } else {
+      // A list that does not contain the room on screen must not pre-select its first room.
+      // The browser would show that room as chosen, and clicking it would not fire change.
+      if (!names.includes(current)) {
+        const hold = document.createElement('option');
+        hold.value = '';
+        hold.textContent = 'Choose a room';
+        select.append(hold);
+      }
       names.forEach((name) => {
         const option = document.createElement('option');
         option.value = name;
         option.textContent = name === state.room ? describe(name) + ' (HOME)' : describe(name);
-        option.selected = name === current;
         select.append(option);
       });
+      select.value = names.includes(current) ? current : '';
     }
     select.addEventListener('change', () => {
       const picked = select.value;
-      if (picked && picked !== current) send({ type: 'watch', room: picked });
+      const watching = state.watched || state.room;
+      if (picked && picked !== watching) send({ type: 'watch', room: picked });
     });
     field.append(select);
     return field;

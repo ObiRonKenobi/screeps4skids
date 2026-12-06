@@ -144,6 +144,10 @@ h2 {
 
 .panel + .panel { margin-top: 14px; }
 
+#rooms-host:not(:empty) {
+  margin-bottom: 14px;
+}
+
 .room-list {
   display: flex;
   flex-wrap: wrap;
